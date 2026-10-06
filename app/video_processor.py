@@ -305,6 +305,7 @@ class VideoProcessor:
         output_preview_path = str(self.preview_dir / f"{job.job_id}_output.jpg")
 
         with pipeline_lock():
+            cap = out = None
             try:
                 if job.model != pipeline.get_current_model():
                     if not pipeline.load_model(job.model):
@@ -320,6 +321,7 @@ class VideoProcessor:
                 out = cv2.VideoWriter(job.output_path, fourcc, job.fps, (out_w, out_h))
 
                 frame_idx = 0
+                frames_written = 0
                 last_speed_update = time.time()
                 frames_since_update = 0
 
@@ -341,6 +343,7 @@ class VideoProcessor:
                         output_array = np.array(output_image)
                         output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
                         out.write(output_bgr)
+                        frames_written += 1
                     else:
                         # Prediction failed: reuse the input as a placeholder
                         # so the preview still shows something.
@@ -377,6 +380,12 @@ class VideoProcessor:
                 cap.release()
                 out.release()
 
+                if frames_written == 0:
+                    raise ValueError(
+                        "No output frames were produced "
+                        f"({frame_idx} input frames read); the model failed on every frame"
+                    )
+
                 self._reencode_to_h264(job.output_path)
 
                 job.status = JobStatus.COMPLETED
@@ -385,6 +394,11 @@ class VideoProcessor:
                 return True
 
             except Exception as e:
+                # Release handles before deleting the partial output.
+                if cap is not None:
+                    cap.release()
+                if out is not None:
+                    out.release()
                 return self._fail_job(
                     job,
                     e,

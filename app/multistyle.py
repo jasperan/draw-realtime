@@ -118,6 +118,13 @@ class MultiStyleJob:
         }
 
 
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 class MultiStyleProcessor:
     """Processes videos through LLaVA + FLUX multi-style pipeline."""
 
@@ -131,9 +138,7 @@ class MultiStyleProcessor:
         """Create a new multi-style processing job."""
         job_id = str(uuid.uuid4())[:8]
 
-        # Create output directory for this job
         job_output_dir = self.multistyle_dir / job_id
-        job_output_dir.mkdir(parents=True, exist_ok=True)
 
         # Get video info
         cap = cv2.VideoCapture(input_path)
@@ -143,6 +148,10 @@ class MultiStyleProcessor:
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         cap.release()
+
+        # Only create the output dir once the input is known to be valid, so
+        # rejected uploads don't leave empty job directories behind.
+        job_output_dir.mkdir(parents=True, exist_ok=True)
 
         job = MultiStyleJob(
             job_id=job_id,
@@ -252,7 +261,8 @@ class MultiStyleProcessor:
         # "flux-klein" key, so it silently no-op'd (or worse, tried and
         # failed) whenever the pipeline was on flux-quantized/flux-4bit.
         if pipeline.current_pipeline_type not in _FLUX_PIPELINE_TYPES:
-            pipeline.load_model("flux2-klein")
+            if not pipeline.load_model("flux2-klein"):
+                raise ValueError("Failed to load FLUX model: flux2-klein")
 
         pipeline.update_prompt(prompt)
 
@@ -269,6 +279,7 @@ class MultiStyleProcessor:
         out = cv2.VideoWriter(output_path, fourcc, job.fps, (out_w, out_h))
 
         frame_idx = 0
+        frames_written = 0
         try:
             while True:
                 ret, frame = cap.read()
@@ -284,6 +295,7 @@ class MultiStyleProcessor:
                     output_array = np.array(output_image)
                     output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
                     out.write(output_bgr)
+                    frames_written += 1
 
                 frame_idx += 1
                 # Guard against total_frames == 0 (VFR / stream errors).
@@ -294,6 +306,13 @@ class MultiStyleProcessor:
         finally:
             cap.release()
             out.release()
+
+        if frames_written == 0:
+            _remove_quietly(output_path)
+            raise ValueError(
+                f"Style '{style_slug}' produced no output frames "
+                f"({frame_idx} input frames read)"
+            )
 
         # Re-encode to H.264 for browser compatibility. Atomic swap via
         # os.replace so a failed re-encode leaves the original intact.

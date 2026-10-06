@@ -154,7 +154,10 @@ def process_video(
 
         if model != pipeline.get_current_model():
             status.update(f"[bold green]Switching to {model}...")
-            pipeline.load_model(model)
+            if not pipeline.load_model(model):
+                cap.release()
+                console.print(f"[red]Error: Failed to load model {model}[/red]")
+                return False
 
         pipeline.update_prompt(prompt)
 
@@ -390,7 +393,7 @@ def process_multistyle(
     description: Optional[str] = None,
 ) -> bool:
     """Process a video with multi-style FLUX generation."""
-    from app.multistyle import get_multistyle_processor, STYLES
+    from app.multistyle import get_multistyle_processor, STYLES, _FLUX_PIPELINE_TYPES
 
     # Validate input
     if not os.path.exists(input_path):
@@ -445,7 +448,10 @@ def process_multistyle(
     # Phase 2: Generate each style with FLUX
     console.print("[bold green]Loading FLUX model...[/bold green]")
     pipeline = get_pipeline()
-    pipeline.load_model("flux2-klein")
+    if pipeline.current_pipeline_type not in _FLUX_PIPELINE_TYPES:
+        if not pipeline.load_model("flux2-klein"):
+            console.print("[red]Error: Failed to load FLUX model[/red]")
+            return False
 
     for i, (style_slug, style_desc) in enumerate(STYLES):
         prompt = f"{job.description}, detailed, vibrant colors, {style_desc}"

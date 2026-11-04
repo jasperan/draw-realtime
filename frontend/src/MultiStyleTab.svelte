@@ -204,11 +204,11 @@
   <div class="content-grid">
     <!-- Left: Input Section -->
     <div class="input-section">
-      <h3>1. Select Video</h3>
+      <h3>Source</h3>
 
       <div class="input-options">
         <div class="option-group">
-          <label for="multistyle-upload-input">Upload a video:</label>
+          <label for="multistyle-upload-input">Upload a video</label>
           <input
             id="multistyle-upload-input"
             name="multistyleUpload"
@@ -225,9 +225,9 @@
         <div class="divider">or</div>
 
         <div class="option-group">
-          <label for="multistyle-server-select">Choose from server:</label>
+          <label for="multistyle-server-select">Or pick one on the server</label>
           <select id="multistyle-server-select" name="multistyleServerVideo" bind:value={selectedVideo} disabled={isProcessing} on:change={() => uploadedFile = ''}>
-            <option value="">-- Select a video --</option>
+            <option value="">Select a video</option>
             {#each serverVideos as video}
               <option value={video.name}>{video.name} ({video.duration}s)</option>
             {/each}
@@ -269,14 +269,18 @@
 
     <!-- Right: Info Section -->
     <div class="info-section">
-      <h3>Styles Generated</h3>
+      <h3>Styles</h3>
       <ul class="styles-list">
         {#each styles as style, i}
           <li class:active={currentJob && currentJob.current_style_index === i && currentJob.status === 'generating'}>
             <span class="style-num">{i + 1}</span>
             <span class="style-name">{getStyleDisplayName(style.slug)}</span>
             {#if currentJob && currentJob.completed_outputs.length > i}
-              <span class="check">✓</span>
+              <span class="check" aria-label="done">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M20 6 9 17l-5-5"/>
+                </svg>
+              </span>
             {/if}
           </li>
         {/each}
@@ -290,20 +294,20 @@
       <h3>Progress</h3>
 
       <div class="status-row">
-        <span class="status-label">Status:</span>
+        <span class="status-label">status</span>
         <span class="status-value {currentJob.status}">{getStatusText(currentJob.status)}</span>
       </div>
 
       {#if currentJob.description}
         <div class="description-row">
-          <span class="desc-label">LLaVA Description:</span>
+          <span class="desc-label">description</span>
           <span class="desc-value">"{currentJob.description}"</span>
         </div>
       {/if}
 
       {#if currentJob.status === 'generating'}
         <div class="current-style">
-          Processing: <strong>{getStyleDisplayName(currentJob.current_style_name)}</strong>
+          rendering <strong>{getStyleDisplayName(currentJob.current_style_name)}</strong>
           ({currentJob.current_style_index + 1}/{currentJob.total_styles})
         </div>
       {/if}
@@ -318,7 +322,7 @@
   <!-- Results Section -->
   {#if currentJob && currentJob.completed_outputs.length > 0}
     <div class="results-section">
-      <h3>Generated Videos</h3>
+      <h3>Results</h3>
 
       <div class="results-grid">
         {#each currentJob.completed_outputs as output, i}
@@ -342,7 +346,7 @@
 
       {#if currentJob.grid_output}
         <div class="grid-section">
-          <h4>Comparison Grid</h4>
+          <h4>Comparison grid</h4>
           <video
             src={getOutputUrl(currentJob.job_id, currentJob.grid_output)}
             controls
@@ -363,120 +367,180 @@
 
 <style>
   .multistyle-tab {
-    background: #16213e;
-    border-radius: 12px;
-    padding: 24px;
-  }
-
-  .tab-header {
-    margin-bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-lg);
+    margin-top: var(--space-lg);
   }
 
   .tab-header h2 {
-    margin: 0 0 8px 0;
-    color: #eee;
-    font-size: 1.5rem;
+    margin: 0 0 var(--space-sm) 0;
+    color: var(--color-text-primary);
+    font-size: var(--text-lg);
+    font-weight: 500;
   }
 
   .tab-description {
-    color: #8899aa;
+    color: var(--color-text-secondary);
     margin: 0;
+    font-size: var(--text-base);
+    max-width: 70ch;
   }
 
   .content-grid {
     display: grid;
     grid-template-columns: 1fr 280px;
-    gap: 24px;
-    margin-bottom: 24px;
+    gap: var(--space-md);
   }
 
-  .input-section, .info-section {
-    background: #0d1b3a;
-    border-radius: 8px;
-    padding: 20px;
+  .input-section,
+  .info-section,
+  .progress-section,
+  .results-section {
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-xl);
+    padding: var(--space-lg);
   }
 
-  .input-section h3, .info-section h3 {
-    margin: 0 0 16px 0;
-    color: #eee;
-    font-size: 1.1rem;
+  .input-section h3,
+  .info-section h3,
+  .progress-section h3,
+  .results-section h3,
+  .results-section h4 {
+    margin: 0 0 var(--space-md) 0;
+    color: var(--color-text-primary);
+    font-size: var(--text-base);
+    font-weight: 500;
   }
 
   .input-options {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--space-md);
   }
 
   .option-group {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-sm);
   }
 
-  .option-group label {
-    color: #aabbcc;
-    font-size: 0.9rem;
+  .option-group label,
+  .checkbox-label {
+    color: var(--color-text-secondary);
+    font-size: var(--text-sm);
   }
 
   .option-group input[type="file"],
-  .option-group select {
-    background: #1a2a4a;
-    border: 1px solid #2a4a8a;
-    border-radius: 6px;
-    padding: 10px;
-    color: #eee;
+  .option-group select,
+  .description-section textarea {
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-sm) var(--space-md);
+    color: var(--color-text-primary);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    transition: border-color var(--transition-fast);
+  }
+
+  .option-group input[type="file"]::file-selector-button {
+    margin-right: var(--space-sm);
+    padding: var(--space-xs) var(--space-sm);
+    background: var(--color-bg-hover);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--color-text-primary);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .option-group input[type="file"]::file-selector-button:hover {
+    border-color: var(--color-accent-primary);
+  }
+
+  .option-group input[type="file"]:hover,
+  .option-group select:hover,
+  .description-section textarea:hover,
+  .option-group select:focus,
+  .description-section textarea:focus {
+    border-color: var(--color-border-focus);
   }
 
   .selected-file {
-    color: #8f8;
-    font-size: 0.85rem;
+    color: var(--color-success);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
 
   .divider {
     text-align: center;
-    color: #667788;
-    padding: 4px 0;
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    padding: var(--space-xs) 0;
   }
 
   .description-section {
-    margin-top: 20px;
-    padding-top: 20px;
-    border-top: 1px solid #2a4a8a;
+    margin-top: var(--space-md);
+    padding-top: var(--space-md);
+    border-top: 1px solid var(--color-border);
   }
 
   .checkbox-label {
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: #aabbcc;
+    gap: var(--space-sm);
     cursor: pointer;
+  }
+
+  .checkbox-label input {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background var(--transition-fast);
+  }
+
+  .checkbox-label input:hover {
+    border-color: var(--color-accent-primary);
+  }
+
+  .checkbox-label input:checked {
+    background: var(--color-accent-primary);
+    border-color: var(--color-accent-primary);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230e0d0c' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+    background-size: 10px;
+    background-position: center;
+    background-repeat: no-repeat;
   }
 
   .description-section textarea {
     width: 100%;
-    margin-top: 12px;
-    background: #1a2a4a;
-    border: 1px solid #2a4a8a;
-    border-radius: 6px;
-    padding: 10px;
-    color: #eee;
+    margin-top: var(--space-sm);
     resize: vertical;
-    font-family: inherit;
   }
 
   .start-btn {
     width: 100%;
-    margin-top: 20px;
-    padding: 14px;
-    background: linear-gradient(135deg, #4a7aea, #6a5acd);
-    border: none;
-    border-radius: 8px;
-    color: white;
-    font-size: 1rem;
-    font-weight: 600;
+    min-height: 48px;
+    margin-top: var(--space-md);
+    padding: 0 var(--space-md);
+    background: var(--color-accent-primary);
+    border: 1px solid var(--color-accent-primary);
+    border-radius: var(--radius-md);
+    color: var(--color-text-inverse);
+    font-family: var(--font-body);
+    font-size: var(--text-base);
+    font-weight: 500;
     cursor: pointer;
-    transition: opacity 0.2s;
+    transition: opacity var(--transition-fast);
   }
 
   .start-btn:hover:not(:disabled) {
@@ -484,188 +548,189 @@
   }
 
   .start-btn:disabled {
-    opacity: 0.5;
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
   .error-message {
-    margin-top: 12px;
-    padding: 10px;
-    background: rgba(255, 100, 100, 0.1);
-    border: 1px solid #f66;
-    border-radius: 6px;
-    color: #f88;
-    font-size: 0.9rem;
+    margin-top: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    border-left: 2px solid var(--color-error);
+    border-radius: var(--radius-md);
+    color: var(--color-text-primary);
+    font-size: var(--text-sm);
   }
 
   .styles-list {
     list-style: none;
     padding: 0;
     margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
   }
 
   .styles-list li {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px;
-    border-radius: 6px;
-    margin-bottom: 6px;
-    background: #1a2a4a;
-    transition: background 0.2s;
+    gap: var(--space-sm);
+    padding: var(--space-sm);
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    transition: border-color var(--transition-fast);
   }
 
   .styles-list li.active {
-    background: #2a4a8a;
+    border-color: var(--color-accent-glow);
+    background: var(--color-accent-subtle);
   }
 
   .style-num {
-    width: 24px;
-    height: 24px;
-    background: #2a4a8a;
-    border-radius: 50%;
+    width: 20px;
+    height: 20px;
+    background: var(--color-bg-tertiary);
+    border-radius: 4px;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.8rem;
-    color: #aabbcc;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    flex-shrink: 0;
   }
 
   .style-name {
     flex: 1;
-    color: #ddd;
-    font-size: 0.9rem;
+    color: var(--color-text-primary);
+    font-size: var(--text-sm);
+    min-width: 0;
   }
 
   .check {
-    color: #8f8;
+    display: flex;
+    color: var(--color-success);
   }
 
-  .progress-section {
-    background: #0d1b3a;
-    border-radius: 8px;
-    padding: 20px;
-    margin-bottom: 24px;
+  .check svg {
+    width: 14px;
+    height: 14px;
   }
 
-  .progress-section h3 {
-    margin: 0 0 16px 0;
-    color: #eee;
-    font-size: 1.1rem;
+  .status-row,
+  .description-row {
+    margin-bottom: var(--space-sm);
+    font-size: var(--text-sm);
   }
 
-  .status-row, .description-row {
-    margin-bottom: 12px;
-  }
-
-  .status-label, .desc-label {
-    color: #8899aa;
-    margin-right: 8px;
+  .status-label,
+  .desc-label {
+    color: var(--color-text-muted);
+    margin-right: var(--space-sm);
   }
 
   .status-value {
-    font-weight: 600;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
 
-  .status-value.analyzing { color: #ffa; }
-  .status-value.generating { color: #8af; }
-  .status-value.creating_grid { color: #af8; }
-  .status-value.completed { color: #8f8; }
-  .status-value.failed { color: #f88; }
+  .status-value.analyzing { color: var(--color-text-secondary); }
+  .status-value.generating { color: var(--color-accent-primary); }
+  .status-value.creating_grid { color: var(--color-text-secondary); }
+  .status-value.completed { color: var(--color-success); }
+  .status-value.failed { color: var(--color-error); }
 
   .desc-value {
-    color: #ddd;
-    font-style: italic;
+    color: var(--color-text-secondary);
   }
 
   .current-style {
-    color: #aabbcc;
-    margin-bottom: 12px;
+    color: var(--color-text-secondary);
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-sm);
+  }
+
+  .current-style strong {
+    color: var(--color-text-primary);
+    font-weight: 500;
   }
 
   .progress-bar-container {
-    height: 12px;
-    background: #1a2a4a;
-    border-radius: 6px;
+    height: 4px;
+    background: var(--color-bg-primary);
+    border-radius: 2px;
     overflow: hidden;
   }
 
   .progress-bar {
     height: 100%;
-    background: linear-gradient(90deg, #4a7aea, #8f8);
-    transition: width 0.3s ease;
+    background: var(--color-accent-primary);
+    transition: width 150ms var(--ease);
   }
 
   .progress-text {
-    text-align: center;
-    color: #aabbcc;
-    margin-top: 8px;
-    font-size: 0.9rem;
-  }
-
-  .results-section {
-    background: #0d1b3a;
-    border-radius: 8px;
-    padding: 20px;
-  }
-
-  .results-section h3, .results-section h4 {
-    margin: 0 0 16px 0;
-    color: #eee;
+    margin-top: var(--space-sm);
+    color: var(--color-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
   }
 
   .results-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-    gap: 16px;
-    margin-bottom: 24px;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: var(--space-md);
+    margin-bottom: var(--space-md);
   }
 
   .result-card {
-    background: #16213e;
-    border-radius: 8px;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
     overflow: hidden;
   }
 
   .result-card video {
     width: 100%;
-    aspect-ratio: 1;
+    aspect-ratio: 16 / 9;
     object-fit: cover;
     background: #000;
+    display: block;
   }
 
   .result-label {
-    padding: 10px;
-    color: #eee;
-    font-weight: 500;
-    text-align: center;
+    padding: var(--space-sm) var(--space-md);
+    color: var(--color-text-primary);
+    font-size: var(--text-sm);
   }
 
   .download-link {
     display: block;
-    padding: 10px;
-    text-align: center;
-    background: #2a5a3a;
-    color: #8f8;
+    padding: var(--space-sm) var(--space-md);
+    border-top: 1px solid var(--color-border);
+    color: var(--color-text-secondary);
+    font-size: var(--text-sm);
     text-decoration: none;
-    transition: background 0.2s;
+    transition: color var(--transition-fast), background var(--transition-fast);
   }
 
   .download-link:hover {
-    background: #3a7a4a;
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
   }
 
   .grid-section {
-    border-top: 1px solid #2a4a8a;
-    padding-top: 20px;
-    text-align: center;
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-md);
   }
 
   .grid-video {
     max-width: 100%;
     max-height: 500px;
-    border-radius: 8px;
-    margin-bottom: 12px;
+    border-radius: var(--radius-lg);
+    margin-bottom: var(--space-sm);
+    background: #000;
   }
 
   @media (max-width: 768px) {
@@ -675,6 +740,12 @@
 
     .results-grid {
       grid-template-columns: 1fr;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .progress-bar {
+      transition: none;
     }
   }
 </style>

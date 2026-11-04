@@ -434,11 +434,11 @@
       </div>
       <div class="brand-text">
         <h1>Draw Realtime</h1>
-        <span class="tagline">AI Video Studio</span>
+        <span class="brand-meta">local diffusion studio</span>
       </div>
     </div>
     <p class="header-description">
-      Transform videos with real-time AI-powered diffusion
+      Re-render a clip frame by frame on your own GPU.
     </p>
   </header>
 
@@ -459,8 +459,8 @@
         tabindex={activeTab === 'processing' ? 0 : -1}
       >
         <span class="tab-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <polygon points="5 3 19 12 5 21 5 3"/>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <polygon points="6 4 20 12 6 20 6 4"/>
           </svg>
         </span>
         <span class="tab-label">Video Processing</span>
@@ -479,11 +479,11 @@
         tabindex={activeTab === 'multistyle' ? 0 : -1}
       >
         <span class="tab-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7"/>
-            <rect x="14" y="3" width="7" height="7"/>
-            <rect x="14" y="14" width="7" height="7"/>
-            <rect x="3" y="14" width="7" height="7"/>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="14" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
           </svg>
         </span>
         <span class="tab-label">Multi-Style</span>
@@ -493,7 +493,11 @@
 
   {#if loadError}
     <div class="error-toast" role="alert">
-      <span class="error-icon">!</span>
+      <svg class="error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
+        <path d="M12 9v4"/>
+        <path d="M12 17h.01"/>
+      </svg>
       <span>Failed to connect to server: {loadError}</span>
     </div>
   {/if}
@@ -508,52 +512,45 @@
       {#if isProcessing && previewInputUrl && previewOutputUrl}
         <section class="preview-panel" aria-label="Real-time processing preview">
           <div class="panel-header">
-            <h2>Live Preview</h2>
+            <h2>Live preview</h2>
             <div class="processing-badge">
               <span class="pulse-dot"></span>
-              Processing
+              rendering
             </div>
           </div>
 
           <div class="comparison-view">
             <div class="frame-card">
-              <span class="frame-label">Original</span>
+              <span class="frame-label">source</span>
               <div class="frame-image">
                 <img src={previewInputUrl} alt="Original frame" loading="lazy"/>
               </div>
             </div>
 
             <div class="transform-arrow">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <path d="M5 12h14M12 5l7 7-7 7"/>
               </svg>
             </div>
 
             <div class="frame-card">
-              <span class="frame-label">Generated</span>
+              <span class="frame-label">render</span>
               <div class="frame-image">
                 <img src={previewOutputUrl} alt="Generated frame" loading="lazy"/>
+                <span class="frame-tc">f&nbsp;{String(currentJob?.current_frame || 0).padStart(4, '0')}</span>
               </div>
             </div>
           </div>
 
           <div class="progress-metrics">
-            <div class="metric">
-              <span class="metric-value">{currentJob?.current_frame || 0}</span>
-              <span class="metric-label">/ {currentJob?.total_frames || 0} frames</span>
-            </div>
-            <div class="metric-divider"></div>
-            <div class="metric">
-              <span class="metric-value">{currentJob?.processing_fps || 0}</span>
-              <span class="metric-label">fps</span>
-            </div>
-            <div class="metric-divider"></div>
-            <div class="metric">
-              <span class="metric-value">{formatTime(currentJob?.eta_seconds || 0)}</span>
-              <span class="metric-label">remaining</span>
-            </div>
-            <div class="metric-spacer"></div>
-            <div class="metric-progress">{(currentJob?.progress || 0).toFixed(1)}%</div>
+            <span class="tc-gutter">TC</span>
+            <span class="metric-value">{currentJob?.current_frame || 0}<span class="metric-unit"> / {currentJob?.total_frames || 0} f</span></span>
+            <span class="metric-sep">·</span>
+            <span class="metric-value">{currentJob?.processing_fps || 0}<span class="metric-unit"> fps</span></span>
+            <span class="metric-sep">·</span>
+            <span class="metric-value">{formatTime(currentJob?.eta_seconds || 0)}<span class="metric-unit"> left</span></span>
+            <span class="metric-spacer"></span>
+            <span class="metric-progress">{(currentJob?.progress || 0).toFixed(1)}%</span>
           </div>
 
           <div class="progress-track">
@@ -584,12 +581,8 @@
                   </video>
                 {:else if isProcessing}
                   <div class="loading-state">
-                    <div class="spinner-artistic">
-                      <div class="spinner-ring"></div>
-                      <div class="spinner-ring"></div>
-                      <div class="spinner-ring"></div>
-                    </div>
-                    <p class="loading-text">Generating with MonarchRT…</p>
+                    <div class="spinner-artistic" aria-hidden="true"></div>
+                    <p class="loading-text">Generating with MonarchRT</p>
                     <p class="loading-subtext">{(currentJob?.progress || 0).toFixed(1)}% complete</p>
                     {#if currentJob}
                       <div class="mini-progress">
@@ -620,7 +613,7 @@
               <div class="card-header">
                 <h3>Input</h3>
                 {#if inputVideoUrl}
-                  <span class="file-badge">Ready</span>
+                  <span class="file-badge">ready</span>
                 {/if}
               </div>
               <div class="player-container">
@@ -656,9 +649,9 @@
               <div class="card-header">
                 <h3>Output</h3>
                 {#if outputVideoUrl}
-                  <span class="file-badge success">Complete</span>
+                  <span class="file-badge success">ready</span>
                 {:else if isProcessing}
-                  <span class="file-badge processing">Processing</span>
+                  <span class="file-badge processing">rendering</span>
                 {/if}
               </div>
               <div class="player-container">
@@ -677,12 +670,9 @@
                   </video>
                 {:else if isProcessing}
                   <div class="loading-state">
-                    <div class="spinner-artistic">
-                      <div class="spinner-ring"></div>
-                      <div class="spinner-ring"></div>
-                    </div>
-                    <p class="loading-text">Transforming…</p>
-                    <p class="loading-subtext">See live preview above</p>
+                    <div class="spinner-artistic" aria-hidden="true"></div>
+                    <p class="loading-text">Rendering</p>
+                    <p class="loading-subtext">frames appear in the live preview above</p>
                   </div>
                 {:else}
                   <div class="empty-state">
@@ -705,20 +695,20 @@
         {#if inputVideoUrl && outputVideoUrl}
           <div class="playback-bar">
             <button class="control-btn" on:click={playBoth} title="Play both">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <polygon points="5 3 19 12 5 21 5 3"/>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <polygon points="6 4 20 12 6 20 6 4"/>
               </svg>
               <span>Play</span>
             </button>
             <button class="control-btn" on:click={pauseBoth} title="Pause both">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <rect x="6" y="4" width="4" height="16"/>
-                <rect x="14" y="4" width="4" height="16"/>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="7" y="5" width="3" height="14" rx="1"/>
+                <rect x="14" y="5" width="3" height="14" rx="1"/>
               </svg>
               <span>Pause</span>
             </button>
             <button class="control-btn" on:click={restartBoth} title="Restart">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <polyline points="23 4 23 10 17 10"/>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
               </svg>
@@ -740,12 +730,12 @@
         {#if isGenerateMode}
           <div class="mode-indicator generate">
             <span class="mode-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                 <path d="M12 19l7-7 3 3-7 7-3-3z"/>
                 <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>
               </svg>
             </span>
-            <span class="mode-text">MonarchRT Text-to-Video Mode: Generate video from text prompts</span>
+            <span class="mode-text">MonarchRT text-to-video</span>
           </div>
         {/if}
 
@@ -757,7 +747,7 @@
                 <label class="upload-button">
                   <input id="video-upload-input" name="videoUpload" type="file" accept="video/*" on:change={handleFileUpload} />
                   <span class="upload-content">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                       <polyline points="17 8 12 3 7 8"/>
                       <line x1="12" y1="3" x2="12" y2="15"/>
@@ -784,7 +774,7 @@
                       {/each}
                     </select>
                     <span class="select-arrow">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                         <polyline points="6 9 12 15 18 9"/>
                       </svg>
                     </span>
@@ -794,14 +784,14 @@
 
               {#if uploadedFile}
                 <span class="selected-indicator">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                     <polyline points="20 6 9 17 4 12"/>
                   </svg>
                   {uploadedFile.original_name}
                 </span>
               {:else if selectedServerVideo}
                 <span class="selected-indicator">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                     <polyline points="20 6 9 17 4 12"/>
                   </svg>
                   {selectedServerVideo}
@@ -825,7 +815,7 @@
                 </select>
               {/if}
               <span class="select-arrow">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                   <polyline points="6 9 12 15 18 9"/>
                 </svg>
               </span>
@@ -843,7 +833,7 @@
                   <option value={81}>81 frames (~5s)</option>
                 </select>
                 <span class="select-arrow">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                     <polyline points="6 9 12 15 18 9"/>
                   </svg>
                 </span>
@@ -891,7 +881,6 @@
 
         <button
           class="action-button"
-          class:generate={isGenerateMode}
           on:click={startProcessing}
           disabled={isProcessing || (!isGenerateMode && !inputVideoUrl)}
           type="button"
@@ -928,11 +917,11 @@
                   {#if job.status === 'processing'}
                     <span class="status-badge processing">{(job.progress || 0).toFixed(0)}%</span>
                   {:else if job.status === 'completed'}
-                    <span class="status-badge completed">Done</span>
+                    <span class="status-badge completed">done</span>
                   {:else if job.status === 'failed'}
-                    <span class="status-badge failed">Failed</span>
+                    <span class="status-badge failed">failed</span>
                   {:else}
-                    <span class="status-badge pending">Queued</span>
+                    <span class="status-badge pending">queued</span>
                   {/if}
                   {#if job.status === 'completed' || job.status === 'failed'}
                     <button
@@ -941,9 +930,9 @@
                       title="Delete job"
                       type="button"
                     >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <line x1="18" y1="6" x2="6" y2="18"/>
-                        <line x1="6" y1="6" x2="18" y2="18"/>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M18 6 6 18"/>
+                        <path d="m6 6 12 12"/>
                       </svg>
                     </button>
                   {/if}
@@ -961,13 +950,11 @@
 </main>
 
 <style>
-  /* Container */
+  /* ---------------------------------------------------------------- shell */
   .studio-container {
     max-width: 1440px;
     margin: 0 auto;
     padding: var(--space-xl);
-    position: relative;
-    z-index: 2;
   }
 
   @media (max-width: 768px) {
@@ -976,194 +963,164 @@
     }
   }
 
-  /* Header */
+  /* Single header row: mark and name on the left, one line of context right. */
   .studio-header {
-    text-align: center;
-    margin-bottom: var(--space-3xl);
-    padding: var(--space-2xl) 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-lg);
+    flex-wrap: wrap;
+    padding-bottom: var(--space-lg);
+    border-bottom: 1px solid var(--color-border);
   }
 
   .header-brand {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: var(--space-md);
-    margin-bottom: var(--space-md);
   }
 
+  /* Flat tile: one solid glyph, no gradient, no glow. */
   .brand-icon {
-    width: 56px;
-    height: 56px;
-    background: linear-gradient(135deg, var(--color-accent-primary), #f97316);
-    border-radius: var(--radius-lg);
+    width: 40px;
+    height: 40px;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-md);
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 8px 32px rgba(245, 158, 11, 0.3);
+    color: var(--color-accent-primary);
   }
 
   .brand-icon svg {
-    width: 32px;
-    height: 32px;
-    color: white;
-  }
-
-  .brand-text {
-    text-align: left;
+    width: 22px;
+    height: 22px;
   }
 
   .brand-text h1 {
-    font-family: var(--font-display);
     font-size: var(--text-3xl);
-    font-weight: 600;
+    font-weight: 500;
+    letter-spacing: -0.02em;
     color: var(--color-text-primary);
     margin: 0;
-    letter-spacing: -0.02em;
+    line-height: 1.2;
   }
 
-  .tagline {
-    font-size: var(--text-sm);
-    color: var(--color-accent-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.15em;
-    font-weight: 500;
+  .brand-meta {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    letter-spacing: 0.02em;
   }
 
   .header-description {
     color: var(--color-text-secondary);
-    font-size: var(--text-lg);
+    font-size: var(--text-base);
     margin: 0;
+    max-width: 42ch;
   }
 
-  /* Tab Navigation */
+  /* --------------------------------------------------------------- tabs */
   .tab-navigation {
     display: flex;
-    gap: var(--space-xs);
-    margin-bottom: var(--space-2xl);
-    padding: var(--space-xs);
-    background: var(--color-bg-secondary);
-    border-radius: var(--radius-xl);
-    width: fit-content;
-    margin-left: auto;
-    margin-right: auto;
-    border: 1px solid var(--color-border);
+    gap: var(--space-lg);
+    margin: var(--space-lg) 0 0;
+    border-bottom: 1px solid var(--color-border);
   }
 
   .tab-button {
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    padding: var(--space-md) var(--space-xl);
+    padding: var(--space-sm) 0 var(--space-md);
     background: transparent;
     border: none;
-    border-radius: var(--radius-lg);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
     color: var(--color-text-secondary);
     font-family: var(--font-body);
     font-size: var(--text-base);
     font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition-base);
+    transition: color var(--transition-fast), border-color var(--transition-fast);
   }
 
   .tab-button:hover {
     color: var(--color-text-primary);
-    background: var(--color-bg-hover);
-  }
-
-  .tab-button:focus-visible,
-  .control-btn:focus-visible,
-  .preset-chip:focus-visible,
-  .action-button:focus-visible,
-  .select-wrapper select:focus-visible,
-  .prompt-input:focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.9);
-    outline-offset: 2px;
   }
 
   .tab-button.active {
-    background: linear-gradient(135deg, var(--color-accent-primary), #f97316);
-    color: white;
-    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.35);
+    color: var(--color-text-primary);
+    border-bottom-color: var(--color-accent-primary);
+  }
+
+  .tab-icon {
+    display: flex;
   }
 
   .tab-icon svg {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 
   @media (max-width: 640px) {
-    .tab-button {
-      padding: var(--space-sm) var(--space-lg);
-    }
-
     .tab-label {
       display: none;
     }
   }
 
-  /* Error Toast */
+  /* -------------------------------------------------------------- notices */
   .error-toast {
     display: flex;
     align-items: center;
-    gap: var(--space-md);
-    padding: var(--space-md) var(--space-lg);
-    background: rgba(239, 68, 68, 0.1);
-    border: 1px solid rgba(239, 68, 68, 0.3);
+    gap: var(--space-sm);
+    padding: var(--space-md);
+    margin-top: var(--space-md);
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border-strong);
+    border-left: 2px solid var(--color-error);
     border-radius: var(--radius-md);
-    color: #fca5a5;
-    margin-bottom: var(--space-xl);
+    color: var(--color-text-primary);
+    font-size: var(--text-base);
   }
 
   .error-icon {
-    width: 24px;
-    height: 24px;
-    background: var(--color-error);
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-    color: white;
+    width: 18px;
+    height: 18px;
     flex-shrink: 0;
+    color: var(--color-error);
   }
 
-  /* Workspace */
+  /* ----------------------------------------------------------- workspace */
   .workspace {
     display: flex;
     flex-direction: column;
-    gap: var(--space-xl);
+    gap: var(--space-lg);
+    margin-top: var(--space-lg);
   }
 
-  /* Preview Panel */
-  .preview-panel {
-    background: linear-gradient(145deg, var(--color-bg-secondary), var(--color-bg-tertiary));
+  /* Panels are a step plus a hairline. Nothing glows. */
+  .preview-panel,
+  .control-panel,
+  .history-panel {
+    background: var(--color-bg-secondary);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-xl);
-    padding: var(--space-xl);
-    box-shadow: var(--shadow-lg);
-    animation: slideDown 0.4s ease-out;
-  }
-
-  @keyframes slideDown {
-    from {
-      opacity: 0;
-      transform: translateY(-20px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
+    padding: var(--space-lg);
   }
 
   .panel-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: var(--space-lg);
+    gap: var(--space-md);
+    margin-bottom: var(--space-md);
   }
 
   .panel-header h2 {
-    font-family: var(--font-display);
-    font-size: var(--text-xl);
+    font-size: var(--text-lg);
     font-weight: 500;
     color: var(--color-text-primary);
     margin: 0;
@@ -1173,34 +1130,33 @@
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    padding: var(--space-xs) var(--space-md);
-    background: var(--color-accent-subtle);
-    border: 1px solid var(--color-accent-glow);
-    border-radius: 100px;
-    color: var(--color-accent-secondary);
-    font-size: var(--text-sm);
-    font-weight: 500;
+    padding: 2px var(--space-sm);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--color-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
 
   .pulse-dot {
-    width: 8px;
-    height: 8px;
+    width: 6px;
+    height: 6px;
     background: var(--color-accent-primary);
     border-radius: 50%;
-    animation: pulse 1.5s ease-in-out infinite;
+    animation: pulse 1.6s var(--ease) infinite;
   }
 
   @keyframes pulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.5; transform: scale(0.8); }
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
   }
 
+  /* -------------------------------------------------- before / after */
   .comparison-view {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
-    gap: var(--space-lg);
+    gap: var(--space-md);
     align-items: center;
-    margin-bottom: var(--space-lg);
   }
 
   @media (max-width: 900px) {
@@ -1210,6 +1166,7 @@
 
     .transform-arrow {
       transform: rotate(90deg);
+      justify-self: center;
     }
   }
 
@@ -1217,21 +1174,22 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-sm);
+    min-width: 0;
   }
 
   .frame-label {
-    font-size: var(--text-sm);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     color: var(--color-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
   }
 
   .frame-image {
-    aspect-ratio: 1;
-    background: var(--color-bg-primary);
-    border-radius: var(--radius-md);
+    position: relative;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border-radius: var(--radius-lg);
     overflow: hidden;
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-strong);
   }
 
   .frame-image img {
@@ -1240,45 +1198,59 @@
     object-fit: contain;
   }
 
-  .transform-arrow {
-    color: var(--color-accent-primary);
-  }
-
-  .transform-arrow svg {
-    width: 32px;
-    height: 32px;
-  }
-
-  .progress-metrics {
-    display: flex;
-    align-items: center;
-    gap: var(--space-md);
-    margin-bottom: var(--space-md);
-    flex-wrap: wrap;
-  }
-
-  .metric {
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-xs);
-  }
-
-  .metric-value {
-    font-family: var(--font-display);
-    font-size: var(--text-xl);
-    font-weight: 600;
+  /* Timecode readout on the frame edge */
+  .frame-tc {
+    position: absolute;
+    right: var(--space-sm);
+    bottom: var(--space-sm);
+    padding: 2px var(--space-sm);
+    background: rgba(14, 13, 12, 0.82);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
     color: var(--color-text-primary);
   }
 
-  .metric-label {
-    font-size: var(--text-sm);
+  .transform-arrow {
+    color: var(--color-text-muted);
+    display: flex;
+  }
+
+  .transform-arrow svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  /* Metrics are one mono line under the frames. */
+  .progress-metrics {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-sm);
+    margin-top: var(--space-md);
+    margin-bottom: var(--space-sm);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-secondary);
+    flex-wrap: wrap;
+  }
+
+  .tc-gutter {
+    color: var(--color-text-muted);
+    letter-spacing: 0.08em;
+  }
+
+  .metric-value {
+    color: var(--color-text-primary);
+  }
+
+  .metric-unit {
     color: var(--color-text-muted);
   }
 
-  .metric-divider {
-    width: 1px;
-    height: 20px;
-    background: var(--color-border);
+  .metric-sep {
+    color: var(--color-text-muted);
   }
 
   .metric-spacer {
@@ -1286,38 +1258,35 @@
   }
 
   .metric-progress {
-    font-family: var(--font-display);
-    font-size: var(--text-2xl);
-    font-weight: 600;
     color: var(--color-accent-primary);
+    font-size: var(--text-base);
   }
 
   .progress-track {
-    height: 6px;
+    height: 4px;
     background: var(--color-bg-primary);
-    border-radius: 3px;
+    border-radius: 2px;
     overflow: hidden;
   }
 
   .progress-fill {
     height: 100%;
-    background: linear-gradient(90deg, var(--color-accent-primary), #f97316);
-    border-radius: 3px;
-    transition: width 0.3s ease;
-    box-shadow: 0 0 20px var(--color-accent-glow);
+    background: var(--color-accent-primary);
+    border-radius: 2px;
+    transition: width 150ms var(--ease);
   }
 
-  /* Player Section */
+  /* ------------------------------------------------------------ players */
   .player-section {
     display: flex;
     flex-direction: column;
-    gap: var(--space-lg);
+    gap: var(--space-md);
   }
 
   .player-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: var(--space-lg);
+    gap: var(--space-md);
   }
 
   .player-grid.single {
@@ -1334,64 +1303,53 @@
   }
 
   .player-card {
-    background: var(--color-bg-card);
+    background: var(--color-bg-secondary);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
+    border-radius: var(--radius-lg);
     overflow: hidden;
-    backdrop-filter: blur(10px);
-    transition: all var(--transition-base);
+    transition: border-color var(--transition-fast);
   }
 
   .player-card:hover {
-    border-color: rgba(255, 255, 255, 0.15);
-    box-shadow: var(--shadow-lg);
+    border-color: var(--color-border-strong);
   }
 
   .card-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: var(--space-md) var(--space-lg);
-    background: var(--color-bg-secondary);
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
     border-bottom: 1px solid var(--color-border);
   }
 
   .card-header h3 {
-    font-family: var(--font-display);
-    font-size: var(--text-base);
+    font-size: var(--text-xs);
     font-weight: 500;
-    color: var(--color-text-primary);
+    color: var(--color-text-secondary);
     margin: 0;
   }
 
   .file-badge {
-    padding: var(--space-xs) var(--space-sm);
-    background: var(--color-bg-tertiary);
-    border-radius: 100px;
+    padding: 0 var(--space-sm);
+    border-radius: 4px;
+    font-family: var(--font-mono);
     font-size: var(--text-xs);
-    color: var(--color-text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    color: var(--color-text-muted);
   }
 
   .file-badge.success {
-    background: rgba(16, 185, 129, 0.15);
     color: var(--color-success);
   }
 
   .file-badge.processing {
-    background: var(--color-accent-subtle);
-    color: var(--color-accent-secondary);
+    color: var(--color-accent-primary);
   }
 
   .player-container {
-    aspect-ratio: 1;
-    background: var(--color-bg-primary);
+    aspect-ratio: 16 / 9;
+    background: #000;
     position: relative;
-  }
-
-  .player-card.wide .player-container {
-    aspect-ratio: 16/9;
   }
 
   .player-container video {
@@ -1400,7 +1358,7 @@
     object-fit: contain;
   }
 
-  /* Empty & Loading States */
+  /* --------------------------------------------------- empty / loading */
   .empty-state,
   .loading-state {
     width: 100%;
@@ -1409,17 +1367,16 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--space-md);
+    gap: var(--space-sm);
     color: var(--color-text-muted);
-    padding: var(--space-xl);
+    padding: var(--space-lg);
     text-align: center;
   }
 
   .empty-icon {
-    width: 64px;
-    height: 64px;
+    width: 32px;
+    height: 32px;
     color: var(--color-text-muted);
-    opacity: 0.5;
   }
 
   .empty-icon svg {
@@ -1429,36 +1386,17 @@
 
   .empty-state p {
     margin: 0;
-    font-size: var(--text-base);
+    font-size: var(--text-sm);
   }
 
-  /* Artistic Spinner */
+  /* One arc, not three rings. */
   .spinner-artistic {
-    position: relative;
-    width: 60px;
-    height: 60px;
-  }
-
-  .spinner-ring {
-    position: absolute;
-    inset: 0;
-    border: 2px solid transparent;
+    width: 20px;
+    height: 20px;
+    border: 2px solid var(--color-border-strong);
     border-top-color: var(--color-accent-primary);
     border-radius: 50%;
-    animation: spin 1s linear infinite;
-  }
-
-  .spinner-ring:nth-child(2) {
-    inset: 8px;
-    border-top-color: var(--color-accent-secondary);
-    animation-duration: 1.5s;
-    animation-direction: reverse;
-  }
-
-  .spinner-ring:nth-child(3) {
-    inset: 16px;
-    border-top-color: #f97316;
-    animation-duration: 2s;
+    animation: spin 0.8s linear infinite;
   }
 
   @keyframes spin {
@@ -1466,14 +1404,14 @@
   }
 
   .loading-text {
-    font-family: var(--font-display);
-    font-size: var(--text-lg);
+    font-size: var(--text-base);
     color: var(--color-text-primary);
     margin: 0;
   }
 
   .loading-subtext {
-    font-size: var(--text-sm);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     color: var(--color-text-muted);
     margin: 0;
   }
@@ -1481,7 +1419,7 @@
   .mini-progress {
     width: 200px;
     height: 4px;
-    background: var(--color-bg-secondary);
+    background: var(--color-bg-primary);
     border-radius: 2px;
     overflow: hidden;
     margin-top: var(--space-sm);
@@ -1489,28 +1427,27 @@
 
   .mini-progress-fill {
     height: 100%;
-    background: linear-gradient(90deg, var(--color-accent-primary), #f97316);
+    background: var(--color-accent-primary);
     border-radius: 2px;
-    transition: width 0.3s ease;
+    transition: width 150ms var(--ease);
   }
 
-  /* Playback Bar */
+  /* --------------------------------------------------------- playback */
   .playback-bar {
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: var(--space-md);
-    padding: var(--space-md);
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
     background: var(--color-bg-secondary);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
+    border-radius: var(--radius-lg);
   }
 
   .control-btn {
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    padding: var(--space-sm) var(--space-lg);
+    padding: var(--space-sm) var(--space-md);
     background: var(--color-bg-tertiary);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
@@ -1519,12 +1456,12 @@
     font-size: var(--text-sm);
     font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition-fast);
+    transition: border-color var(--transition-fast), background var(--transition-fast);
   }
 
   .control-btn:hover {
     background: var(--color-bg-hover);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--color-border-strong);
   }
 
   .control-btn svg {
@@ -1536,15 +1473,15 @@
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    margin-left: var(--space-md);
+    margin-left: auto;
     padding-left: var(--space-md);
     border-left: 1px solid var(--color-border);
   }
 
   .toggle-switch {
     position: relative;
-    width: 44px;
-    height: 24px;
+    width: 36px;
+    height: 20px;
     cursor: pointer;
   }
 
@@ -1558,9 +1495,9 @@
     position: absolute;
     inset: 0;
     background: var(--color-bg-tertiary);
-    border: 1px solid var(--color-border);
-    border-radius: 24px;
-    transition: all var(--transition-base);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 10px;
+    transition: background var(--transition-base), border-color var(--transition-base);
   }
 
   .toggle-slider::before {
@@ -1568,20 +1505,19 @@
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 18px;
-    height: 18px;
-    background: var(--color-text-secondary);
+    width: 14px;
+    height: 14px;
+    background: var(--color-text-muted);
     border-radius: 50%;
-    transition: all var(--transition-base);
+    transition: transform var(--transition-base), background var(--transition-base);
   }
 
   .toggle-switch input:checked + .toggle-slider {
-    background: var(--color-accent-subtle);
     border-color: var(--color-accent-glow);
   }
 
   .toggle-switch input:checked + .toggle-slider::before {
-    transform: translateX(20px);
+    transform: translateX(16px);
     background: var(--color-accent-primary);
   }
 
@@ -1604,42 +1540,42 @@
     }
   }
 
-  /* Control Panel */
+  /* ---------------------------------------------------------- controls */
   .control-panel {
-    background: var(--color-bg-card);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
-    padding: var(--space-xl);
-    backdrop-filter: blur(10px);
     display: flex;
     flex-direction: column;
-    gap: var(--space-xl);
+    gap: var(--space-lg);
   }
 
   .mode-indicator {
     display: flex;
     align-items: center;
-    gap: var(--space-md);
-    padding: var(--space-md) var(--space-lg);
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
     border-radius: var(--radius-md);
     font-size: var(--text-sm);
   }
 
   .mode-indicator.generate {
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.15), rgba(249, 115, 22, 0.1));
-    border: 1px solid rgba(245, 158, 11, 0.3);
-    color: var(--color-accent-secondary);
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    color: var(--color-text-secondary);
+  }
+
+  .mode-icon {
+    display: flex;
+    color: var(--color-accent-primary);
   }
 
   .mode-icon svg {
-    width: 20px;
-    height: 20px;
+    width: 16px;
+    height: 16px;
   }
 
   .controls-grid {
     display: grid;
     grid-template-columns: 2fr 1fr;
-    gap: var(--space-lg);
+    gap: var(--space-md);
   }
 
   @media (max-width: 768px) {
@@ -1652,6 +1588,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-sm);
+    min-width: 0;
   }
 
   fieldset.control-group {
@@ -1661,26 +1598,20 @@
     min-width: 0;
   }
 
-  .control-group.wide {
-    grid-column: span 1;
-  }
-
   .control-group.full {
     grid-column: 1 / -1;
   }
 
   .control-label {
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     font-weight: 500;
     color: var(--color-text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
     padding: 0;
   }
 
   .source-controls {
     display: flex;
-    gap: var(--space-md);
+    gap: var(--space-sm);
     flex-wrap: wrap;
   }
 
@@ -1701,26 +1632,25 @@
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    padding: var(--space-md) var(--space-lg);
+    padding: var(--space-sm) var(--space-md);
     background: var(--color-bg-tertiary);
-    border: 1px dashed var(--color-border);
+    border: 1px dashed var(--color-border-strong);
     border-radius: var(--radius-md);
     color: var(--color-text-primary);
     font-size: var(--text-sm);
     font-weight: 500;
-    transition: all var(--transition-fast);
+    transition: border-color var(--transition-fast), color var(--transition-fast);
   }
 
   .upload-button:hover .upload-content,
   .upload-button:focus-within .upload-content {
-    background: var(--color-bg-hover);
     border-color: var(--color-accent-primary);
     color: var(--color-accent-secondary);
   }
 
   .upload-content svg {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 
   .select-wrapper {
@@ -1731,7 +1661,7 @@
 
   .select-wrapper select {
     width: 100%;
-    padding: var(--space-md) var(--space-xl) var(--space-md) var(--space-md);
+    padding: var(--space-sm) var(--space-xl) var(--space-sm) var(--space-md);
     background: var(--color-bg-tertiary);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
@@ -1740,7 +1670,7 @@
     font-size: var(--text-sm);
     cursor: pointer;
     appearance: none;
-    transition: all var(--transition-fast);
+    transition: border-color var(--transition-fast);
   }
 
   .select-wrapper select:hover,
@@ -1754,6 +1684,7 @@
     top: 50%;
     transform: translateY(-50%);
     pointer-events: none;
+    display: flex;
     color: var(--color-text-muted);
   }
 
@@ -1766,17 +1697,19 @@
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    padding: var(--space-sm) 0;
-    color: var(--color-accent-secondary);
-    font-size: var(--text-sm);
+    padding-top: var(--space-sm);
+    color: var(--color-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
 
   .selected-indicator svg {
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
+    color: var(--color-success);
   }
 
-  /* Preset Grid */
+  /* ------------------------------------------------------------ presets */
   .preset-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -1792,111 +1725,93 @@
     font-family: var(--font-body);
     font-size: var(--text-sm);
     cursor: pointer;
-    transition: all var(--transition-fast);
+    transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
     text-align: center;
   }
 
   .preset-chip:hover {
     background: var(--color-bg-hover);
-    border-color: rgba(255, 255, 255, 0.15);
+    border-color: var(--color-border-strong);
     color: var(--color-text-primary);
   }
 
   .preset-chip.active {
-    background: linear-gradient(135deg, var(--color-accent-primary), #f97316);
-    border-color: transparent;
-    color: white;
-    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.35);
+    background: var(--color-accent-subtle);
+    border-color: var(--color-accent-glow);
+    color: var(--color-accent-secondary);
   }
 
-  /* Prompt Input */
+  /* ------------------------------------------------------------- prompt */
   .prompt-input {
     width: 100%;
-    padding: var(--space-md) var(--space-lg);
+    padding: var(--space-sm) var(--space-md);
     background: var(--color-bg-tertiary);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
     color: var(--color-text-primary);
     font-family: var(--font-body);
     font-size: var(--text-base);
-    transition: all var(--transition-fast);
+    transition: border-color var(--transition-fast);
   }
 
   .prompt-input:hover,
   .prompt-input:focus {
     border-color: var(--color-border-focus);
-    outline: none;
   }
 
   .prompt-input::placeholder {
     color: var(--color-text-muted);
   }
 
-  /* Action Button */
+  /* ------------------------------------------------------------- action */
   .action-button {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--space-md);
-    padding: var(--space-lg) var(--space-2xl);
-    background: linear-gradient(135deg, var(--color-accent-primary), #f97316);
-    border: none;
+    gap: var(--space-sm);
+    min-height: 48px;
+    padding: 0 var(--space-xl);
+    background: var(--color-accent-primary);
+    border: 1px solid var(--color-accent-primary);
     border-radius: var(--radius-md);
-    color: white;
-    font-family: var(--font-display);
-    font-size: var(--text-lg);
-    font-weight: 600;
+    color: var(--color-text-inverse);
+    font-family: var(--font-body);
+    font-size: var(--text-base);
+    font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition-base);
-    box-shadow: 0 4px 20px rgba(245, 158, 11, 0.35);
+    transition: opacity var(--transition-fast);
     align-self: center;
     min-width: 240px;
   }
 
   .action-button:hover:not(:disabled) {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 30px rgba(245, 158, 11, 0.45);
+    opacity: 0.9;
+  }
+
+  .action-button:active:not(:disabled) {
+    transform: scale(0.99);
   }
 
   .action-button:disabled {
-    opacity: 0.6;
+    opacity: 0.4;
     cursor: not-allowed;
-    transform: none;
-  }
-
-  .action-button.generate {
-    background: linear-gradient(135deg, #10b981, #059669);
-    box-shadow: 0 4px 20px rgba(16, 185, 129, 0.35);
-  }
-
-  .action-button.generate:hover:not(:disabled) {
-    box-shadow: 0 8px 30px rgba(16, 185, 129, 0.45);
   }
 
   .btn-spinner {
-    width: 20px;
-    height: 20px;
-    border: 2px solid rgba(255, 255, 255, 0.3);
-    border-top-color: white;
+    width: 16px;
+    height: 16px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }
 
-  /* History Panel */
-  .history-panel {
-    background: var(--color-bg-card);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
-    padding: var(--space-xl);
-    backdrop-filter: blur(10px);
-  }
-
+  /* ------------------------------------------------------------ history */
   .panel-title {
-    font-family: var(--font-display);
     font-size: var(--text-lg);
     font-weight: 500;
     color: var(--color-text-primary);
-    margin: 0 0 var(--space-lg) 0;
+    margin: 0 0 var(--space-md) 0;
   }
 
   .job-list {
@@ -1911,19 +1826,20 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: var(--space-md);
+    gap: var(--space-md);
+    padding: var(--space-sm) var(--space-md);
     background: var(--color-bg-tertiary);
-    border: 1px solid transparent;
+    border: 1px solid var(--color-border);
+    border-left: 2px solid var(--color-border-strong);
     border-radius: var(--radius-md);
     text-align: left;
     cursor: pointer;
-    transition: all var(--transition-fast);
+    transition: background var(--transition-fast), border-color var(--transition-fast);
     width: 100%;
   }
 
   .job-item:hover:not(:disabled) {
     background: var(--color-bg-hover);
-    border-color: var(--color-border);
   }
 
   .job-item:disabled {
@@ -1932,27 +1848,27 @@
   }
 
   .job-item.completed {
-    border-left: 3px solid var(--color-success);
+    border-left-color: var(--color-success);
   }
 
   .job-item.failed {
-    border-left: 3px solid var(--color-error);
+    border-left-color: var(--color-error);
   }
 
   .job-item.processing {
-    border-left: 3px solid var(--color-accent-primary);
+    border-left-color: var(--color-accent-primary);
   }
 
   .job-content {
     display: flex;
     flex-direction: column;
-    gap: var(--space-xs);
+    gap: 2px;
     min-width: 0;
   }
 
   .job-name {
-    font-size: var(--text-sm);
-    font-weight: 500;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     color: var(--color-text-primary);
     white-space: nowrap;
     overflow: hidden;
@@ -1975,31 +1891,26 @@
   }
 
   .status-badge {
-    padding: var(--space-xs) var(--space-sm);
-    border-radius: 100px;
+    padding: 0 var(--space-sm);
+    border-radius: 4px;
+    font-family: var(--font-mono);
     font-size: var(--text-xs);
-    font-weight: 500;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-variant-numeric: tabular-nums;
   }
 
   .status-badge.completed {
-    background: rgba(16, 185, 129, 0.15);
     color: var(--color-success);
   }
 
   .status-badge.failed {
-    background: rgba(239, 68, 68, 0.15);
     color: var(--color-error);
   }
 
   .status-badge.processing {
-    background: var(--color-accent-subtle);
-    color: var(--color-accent-secondary);
+    color: var(--color-accent-primary);
   }
 
   .status-badge.pending {
-    background: var(--color-bg-secondary);
     color: var(--color-text-muted);
   }
 
@@ -2014,17 +1925,30 @@
     border-radius: var(--radius-sm);
     color: var(--color-text-muted);
     cursor: pointer;
-    transition: all var(--transition-fast);
     padding: 0;
+    transition: color var(--transition-fast), background var(--transition-fast);
   }
 
   .delete-action:hover {
-    background: rgba(239, 68, 68, 0.15);
+    background: rgba(229, 72, 77, 0.12);
     color: var(--color-error);
   }
 
   .delete-action svg {
     width: 14px;
     height: 14px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot,
+    .spinner-artistic,
+    .btn-spinner {
+      animation: none;
+    }
+
+    .progress-fill,
+    .mini-progress-fill {
+      transition: none;
+    }
   }
 </style>

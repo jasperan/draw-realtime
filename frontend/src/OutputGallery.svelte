@@ -96,25 +96,32 @@
 
 <div class="output-gallery">
   <div class="gallery-header">
-    <h3>Output Library</h3>
+    <h3>Output library</h3>
     <div class="gallery-controls">
       <input
         type="text"
         name="outputFilter"
         autocomplete="off"
-        placeholder="Filter…"
+        placeholder="Filter"
         aria-label="Filter outputs"
         bind:value={filterText}
         class="filter-input"
       />
       <select bind:value={sortBy} class="sort-select" name="outputSort" aria-label="Sort outputs">
-        <option value="date">Newest First</option>
+        <option value="date">Newest first</option>
         <option value="name">Name</option>
         <option value="size">Size</option>
         <option value="duration">Duration</option>
       </select>
       <button class="refresh-btn" on:click={loadOutputs} disabled={loading} type="button" aria-label="Refresh outputs" title="Refresh outputs">
-        {loading ? '…' : '↻'}
+        {#if loading}
+          <span class="spinner" aria-hidden="true"></span>
+        {:else}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <path d="M21 3v6h-6"/>
+          </svg>
+        {/if}
       </button>
     </div>
   </div>
@@ -143,7 +150,11 @@
               loading="lazy"
               on:error={(e) => e.currentTarget.style.display = 'none'}
             />
-            <div class="play-overlay" aria-hidden="true">▶</div>
+            <div class="play-overlay" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <polygon points="6 4 20 12 6 20 6 4"/>
+              </svg>
+            </div>
             <div class="duration-badge">{formatDuration(video.duration)}</div>
           </button>
           <div class="video-info">
@@ -163,14 +174,25 @@
               class="action-btn download-btn"
               title="Download"
               aria-label={`Download ${video.filename}`}
-            >↓</a>
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M12 3v12"/>
+                <path d="m7 10 5 5 5-5"/>
+                <path d="M5 21h14"/>
+              </svg>
+            </a>
             <button
               class="action-btn delete-btn"
               type="button"
               title="Delete"
               aria-label={`Delete ${video.filename}`}
               on:click|stopPropagation={() => deleteConfirm = video}
-            >×</button>
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M18 6 6 18"/>
+                <path d="m6 6 12 12"/>
+              </svg>
+            </button>
           </div>
         </div>
       {/each}
@@ -190,7 +212,12 @@
     <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="output-preview-title">
       <div class="modal-header">
         <h4 class="modal-title" id="output-preview-title">{selectedVideo.filename}</h4>
-        <button class="modal-close" type="button" aria-label="Close video preview" on:click={() => selectedVideo = null}>×</button>
+        <button class="modal-close" type="button" aria-label="Close video preview" on:click={() => selectedVideo = null}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
       </div>
       <video
         src={`/api/output/${encodeURIComponent(selectedVideo.filename)}`}
@@ -231,68 +258,78 @@
 
 <style>
   .output-gallery {
-    background: #16213e;
-    border-radius: 12px;
-    padding: 20px;
-    margin-top: 20px;
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-xl);
+    padding: var(--space-lg);
   }
 
   .gallery-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 16px;
+    margin-bottom: var(--space-md);
     flex-wrap: wrap;
-    gap: 12px;
+    gap: var(--space-sm);
   }
 
   .gallery-header h3 {
     margin: 0;
-    font-size: 1.2rem;
-    color: #eee;
+    font-size: var(--text-lg);
+    font-weight: 500;
+    color: var(--color-text-primary);
   }
 
   .gallery-controls {
     display: flex;
-    gap: 8px;
+    gap: var(--space-sm);
     align-items: center;
   }
 
-  .filter-input {
-    background: #0d1b3a;
-    border: 1px solid #2a4a8a;
-    border-radius: 6px;
-    padding: 6px 12px;
-    color: #eee;
-    width: 150px;
+  .filter-input,
+  .sort-select {
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-xs) var(--space-md);
+    color: var(--color-text-primary);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    transition: border-color var(--transition-fast);
   }
 
-  .filter-input:focus {
-    outline: none;
-    border-color: #4a7aea;
+  .filter-input {
+    width: 160px;
+  }
+
+  .filter-input:hover,
+  .filter-input:focus,
+  .sort-select:hover,
+  .sort-select:focus {
+    border-color: var(--color-border-focus);
   }
 
   .sort-select {
-    background: #0d1b3a;
-    border: 1px solid #2a4a8a;
-    border-radius: 6px;
-    padding: 6px 12px;
-    color: #eee;
     cursor: pointer;
   }
 
   .refresh-btn {
-    background: #2a4a8a;
-    border: none;
-    border-radius: 6px;
-    padding: 6px 12px;
-    color: #eee;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    color: var(--color-text-secondary);
     cursor: pointer;
-    font-size: 1.1rem;
+    transition: border-color var(--transition-fast), color var(--transition-fast);
   }
 
   .refresh-btn:hover:not(:disabled) {
-    background: #3a5a9a;
+    border-color: var(--color-border-strong);
+    color: var(--color-text-primary);
   }
 
   .refresh-btn:disabled {
@@ -300,27 +337,51 @@
     cursor: not-allowed;
   }
 
+  .refresh-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--color-border-strong);
+    border-top-color: var(--color-accent-primary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  /* Contact sheet: 16:10 takes, duration in the corner, one amber spine on hover */
   .video-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 16px;
+    gap: var(--space-md);
   }
 
   .video-card {
-    background: #0d1b3a;
-    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    border-left: 2px solid transparent;
+    border-radius: var(--radius-lg);
     overflow: hidden;
-    transition: transform 0.2s, box-shadow 0.2s;
+    transition: border-color var(--transition-fast);
   }
 
-  .video-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  .video-card:hover,
+  .video-card:focus-within {
+    border-color: var(--color-border-strong);
+    border-left-color: var(--color-accent-primary);
   }
 
   .thumbnail-container {
     position: relative;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: 16 / 10;
     background: #000;
     cursor: pointer;
     overflow: hidden;
@@ -335,18 +396,24 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
   }
 
   .play-overlay {
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    font-size: 2.5rem;
-    color: rgba(255, 255, 255, 0.8);
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-text-primary);
+    background: rgba(14, 13, 12, 0.45);
     opacity: 0;
-    transition: opacity 0.2s;
-    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+    transition: opacity var(--transition-fast);
+  }
+
+  .play-overlay svg {
+    width: 28px;
+    height: 28px;
   }
 
   .thumbnail-container:hover .play-overlay,
@@ -354,38 +421,28 @@
     opacity: 1;
   }
 
-  .thumbnail-container:focus-visible,
-  .refresh-btn:focus-visible,
-  .action-btn:focus-visible,
-  .modal-close:focus-visible,
-  .cancel-btn:focus-visible,
-  .delete-confirm-btn:focus-visible,
-  .filter-input:focus-visible,
-  .sort-select:focus-visible {
-    outline: 2px solid #6ea8ff;
-    outline-offset: 2px;
-  }
-
   .duration-badge {
     position: absolute;
-    bottom: 6px;
-    right: 6px;
-    background: rgba(0, 0, 0, 0.75);
-    color: #fff;
-    padding: 2px 6px;
+    bottom: var(--space-xs);
+    right: var(--space-xs);
+    background: rgba(14, 13, 12, 0.82);
+    color: var(--color-text-primary);
+    padding: 0 var(--space-xs);
     border-radius: 4px;
-    font-size: 0.75rem;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
   }
 
   .video-info {
-    padding: 10px 12px 6px;
+    padding: var(--space-sm) var(--space-md) var(--space-xs);
   }
 
   .video-name {
-    color: #eee;
-    font-size: 0.85rem;
-    font-weight: 500;
-    margin-bottom: 4px;
+    color: var(--color-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    margin-bottom: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -393,82 +450,87 @@
 
   .video-meta {
     display: flex;
-    gap: 12px;
-    color: #8899aa;
-    font-size: 0.75rem;
+    gap: var(--space-sm);
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
   }
 
   .video-date {
-    color: #667788;
-    font-size: 0.7rem;
-    margin-top: 4px;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    margin-top: 2px;
   }
 
   .video-actions {
     display: flex;
-    padding: 6px 12px 10px;
-    gap: 8px;
+    padding: var(--space-xs) var(--space-md) var(--space-sm);
+    gap: var(--space-sm);
+    margin-top: auto;
   }
 
   .action-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     flex: 1;
-    padding: 6px;
-    border: none;
-    border-radius: 4px;
+    height: 28px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-secondary);
     cursor: pointer;
-    font-size: 1rem;
-    text-align: center;
-    text-decoration: none;
+    transition: color var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
   }
 
-  .download-btn {
-    background: #2a5a3a;
-    color: #8f8;
+  .action-btn svg {
+    width: 14px;
+    height: 14px;
   }
 
   .download-btn:hover {
-    background: #3a7a4a;
-  }
-
-  .delete-btn {
-    background: #5a2a3a;
-    color: #f88;
+    background: var(--color-bg-hover);
+    border-color: var(--color-border-strong);
+    color: var(--color-text-primary);
   }
 
   .delete-btn:hover {
-    background: #7a3a4a;
+    background: rgba(229, 72, 77, 0.12);
+    border-color: rgba(229, 72, 77, 0.4);
+    color: var(--color-error);
   }
 
-  .loading, .empty-state, .error-message {
+  .loading,
+  .empty-state,
+  .error-message {
     text-align: center;
-    padding: 40px;
-    color: #8899aa;
+    padding: var(--space-xl) var(--space-md);
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
   }
 
   .error-message {
-    color: #f88;
+    color: var(--color-error);
   }
 
   .gallery-footer {
-    margin-top: 16px;
-    text-align: center;
-    color: #667788;
-    font-size: 0.85rem;
+    margin-top: var(--space-md);
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
   }
 
-  /* Modal styles */
+  /* Modal */
   .modal-overlay {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.85);
+    inset: 0;
+    background: rgba(14, 13, 12, 0.88);
     display: flex;
     align-items: center;
     justify-content: center;
     z-index: 1000;
-    padding: 20px;
+    padding: var(--space-md);
   }
 
   .modal-backdrop {
@@ -482,8 +544,9 @@
   }
 
   .modal-content {
-    background: #16213e;
-    border-radius: 12px;
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
     max-width: 90vw;
     max-height: 90vh;
     overflow: hidden;
@@ -497,13 +560,15 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 12px 16px;
-    border-bottom: 1px solid #2a4a8a;
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
+    border-bottom: 1px solid var(--color-border);
   }
 
   .modal-title {
-    color: #eee;
-    font-size: 0.9rem;
+    color: var(--color-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -512,16 +577,28 @@
   }
 
   .modal-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
     background: none;
     border: none;
-    color: #8899aa;
-    font-size: 1.5rem;
+    border-radius: var(--radius-sm);
+    color: var(--color-text-secondary);
     cursor: pointer;
-    padding: 0 8px;
+    padding: 0;
+    transition: color var(--transition-fast), background var(--transition-fast);
   }
 
   .modal-close:hover {
-    color: #fff;
+    background: var(--color-bg-hover);
+    color: var(--color-text-primary);
+  }
+
+  .modal-close svg {
+    width: 16px;
+    height: 16px;
   }
 
   .modal-video {
@@ -532,71 +609,84 @@
 
   .modal-info {
     display: flex;
-    gap: 16px;
-    padding: 12px 16px;
-    color: #8899aa;
-    font-size: 0.85rem;
+    gap: var(--space-md);
+    padding: var(--space-sm) var(--space-md);
+    border-top: 1px solid var(--color-border);
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
     flex-wrap: wrap;
-    justify-content: center;
   }
 
   .confirm-modal {
-    background: #16213e;
-    border-radius: 12px;
-    padding: 24px;
-    text-align: center;
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    padding: var(--space-lg);
     max-width: 400px;
     position: relative;
     z-index: 1;
   }
 
   .confirm-title {
-    color: #eee;
-    font-size: 1.2rem;
-    margin-bottom: 12px;
+    color: var(--color-text-primary);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    margin-bottom: var(--space-sm);
   }
 
   .confirm-message {
-    color: #8899aa;
-    margin-bottom: 20px;
-    line-height: 1.5;
+    color: var(--color-text-secondary);
+    margin-bottom: var(--space-lg);
+    line-height: 1.55;
+    font-size: var(--text-sm);
   }
 
   .confirm-message strong {
-    color: #eee;
+    color: var(--color-text-primary);
     word-break: break-all;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
 
   .confirm-actions {
     display: flex;
-    gap: 12px;
-    justify-content: center;
+    gap: var(--space-sm);
   }
 
-  .cancel-btn, .delete-confirm-btn {
-    padding: 10px 24px;
-    border: none;
-    border-radius: 6px;
+  .cancel-btn,
+  .delete-confirm-btn {
+    flex: 1;
+    min-height: 40px;
+    padding: 0 var(--space-md);
+    border-radius: var(--radius-md);
     cursor: pointer;
-    font-size: 0.9rem;
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    transition: border-color var(--transition-fast), background var(--transition-fast);
   }
 
   .cancel-btn {
-    background: #2a4a8a;
-    color: #eee;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border);
+    color: var(--color-text-primary);
   }
 
   .cancel-btn:hover {
-    background: #3a5a9a;
+    border-color: var(--color-border-strong);
+    background: var(--color-bg-hover);
   }
 
   .delete-confirm-btn {
-    background: #8a2a3a;
+    background: var(--color-error);
+    border: 1px solid var(--color-error);
     color: #fff;
   }
 
   .delete-confirm-btn:hover {
-    background: #aa3a4a;
+    opacity: 0.9;
   }
 
   @media (max-width: 600px) {

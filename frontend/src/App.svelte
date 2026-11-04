@@ -49,6 +49,67 @@
   let previewTimestamp = 0;
   let lastPreviewFrame = -1;
 
+  // Before/after split: share of the frame where the render begins (0–100)
+  let splitPercent = 50;
+  let isSplitDragging = false;
+  let compareEl: HTMLDivElement;
+
+  function setSplitFromPointer(clientX: number) {
+    if (!compareEl) return;
+    const rect = compareEl.getBoundingClientRect();
+    if (rect.width === 0) return;
+    const next = ((clientX - rect.left) / rect.width) * 100;
+    splitPercent = Math.min(100, Math.max(0, next));
+  }
+
+  function handleSplitPointerDown(event: PointerEvent) {
+    if (event.button !== 0) return;
+    isSplitDragging = true;
+    const target = event.currentTarget as HTMLElement;
+    target.focus({ preventScroll: true });
+    target.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  function handleSplitPointerMove(event: PointerEvent) {
+    if (!isSplitDragging) return;
+    setSplitFromPointer(event.clientX);
+  }
+
+  function handleSplitPointerUp(event: PointerEvent) {
+    if (!isSplitDragging) return;
+    isSplitDragging = false;
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function handleSplitKeydown(event: KeyboardEvent) {
+    const step = event.shiftKey ? 10 : 2;
+    let next = splitPercent;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        next -= step;
+        break;
+      case 'ArrowRight':
+      case 'ArrowUp':
+        next += step;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = 100;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    splitPercent = Math.min(100, Math.max(0, next));
+  }
+
   const blankCaptionTrack = 'data:text/vtt;charset=utf-8,WEBVTT%0A%0A';
 
   function focusTab(tab: 'processing' | 'multistyle') {
@@ -519,26 +580,44 @@
             </div>
           </div>
 
-          <div class="comparison-view">
-            <div class="frame-card">
-              <span class="frame-label">source</span>
-              <div class="frame-image">
-                <img src={previewInputUrl} alt="Original frame" loading="lazy"/>
-              </div>
+          <div
+            class="compare"
+            class:dragging={isSplitDragging}
+            style="--split: {splitPercent}%"
+            bind:this={compareEl}
+          >
+            <div class="compare-layer">
+              <img src={previewInputUrl} alt="Original frame" loading="lazy" draggable="false"/>
+            </div>
+            <div class="compare-layer compare-render">
+              <img src={previewOutputUrl} alt="Generated frame" loading="lazy" draggable="false"/>
             </div>
 
-            <div class="transform-arrow">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M5 12h14M12 5l7 7-7 7"/>
-              </svg>
-            </div>
+            <span class="compare-tag source">source</span>
+            <span class="compare-tag render">render</span>
+            <span class="frame-tc">f&nbsp;{String(currentJob?.current_frame || 0).padStart(4, '0')}</span>
 
-            <div class="frame-card">
-              <span class="frame-label">render</span>
-              <div class="frame-image">
-                <img src={previewOutputUrl} alt="Generated frame" loading="lazy"/>
-                <span class="frame-tc">f&nbsp;{String(currentJob?.current_frame || 0).padStart(4, '0')}</span>
-              </div>
+            <div
+              class="compare-handle"
+              role="slider"
+              tabindex="0"
+              aria-label="Comparison split between source and render"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={Math.round(splitPercent)}
+              aria-valuetext={`${Math.round(splitPercent)} percent render`}
+              on:pointerdown={handleSplitPointerDown}
+              on:pointermove={handleSplitPointerMove}
+              on:pointerup={handleSplitPointerUp}
+              on:pointercancel={handleSplitPointerUp}
+              on:keydown={handleSplitKeydown}
+            >
+              <span class="handle-grip" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="m9 6-6 6 6 6"/>
+                  <path d="m15 6 6 6-6 6"/>
+                </svg>
+              </span>
             </div>
           </div>
 
@@ -1152,50 +1231,117 @@
   }
 
   /* -------------------------------------------------- before / after */
-  .comparison-view {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-    gap: var(--space-md);
-    align-items: center;
-  }
-
-  @media (max-width: 900px) {
-    .comparison-view {
-      grid-template-columns: 1fr;
-    }
-
-    .transform-arrow {
-      transform: rotate(90deg);
-      justify-self: center;
-    }
-  }
-
-  .frame-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-sm);
-    min-width: 0;
-  }
-
-  .frame-label {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    color: var(--color-text-muted);
-  }
-
-  .frame-image {
+  .compare {
     position: relative;
     aspect-ratio: 16 / 9;
     background: #000;
+    border: 1px solid var(--color-border-strong);
     border-radius: var(--radius-lg);
     overflow: hidden;
-    border: 1px solid var(--color-border-strong);
+    touch-action: pan-y;
+    user-select: none;
   }
 
-  .frame-image img {
+  .compare-layer {
+    position: absolute;
+    inset: 0;
+  }
+
+  .compare-layer img {
+    display: block;
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+
+  /* The render sits over the source and is clipped from the left at the split. */
+  .compare-render {
+    clip-path: inset(0 0 0 var(--split));
+  }
+
+  .compare-tag {
+    position: absolute;
+    top: var(--space-sm);
+    z-index: 2;
+    padding: 2px var(--space-sm);
+    background: rgba(14, 13, 12, 0.82);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-text-secondary);
+    pointer-events: none;
+  }
+
+  .compare-tag.source {
+    left: var(--space-sm);
+  }
+
+  .compare-tag.render {
+    right: var(--space-sm);
+    color: var(--color-text-primary);
+  }
+
+  /* One hairline on the split, with a grip that is the only lit control here. */
+  .compare-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--split);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    margin-left: -22px;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+
+  .compare-handle::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    margin-left: -0.5px;
+    background: rgba(255, 255, 255, 0.55);
+  }
+
+  .compare-handle:focus-visible {
+    outline: none;
+  }
+
+  .handle-grip {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    background: var(--color-bg-tertiary);
+    border: 1px solid var(--color-border-strong);
+    border-radius: 50%;
+    color: var(--color-text-secondary);
+    transition: border-color var(--transition-fast), color var(--transition-fast);
+  }
+
+  .handle-grip svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .compare-handle:hover .handle-grip,
+  .compare.dragging .handle-grip {
+    border-color: var(--color-accent-primary);
+    color: var(--color-accent-primary);
+  }
+
+  .compare-handle:focus-visible .handle-grip {
+    border-color: var(--color-accent-primary);
+    color: var(--color-accent-primary);
+    outline: 2px solid var(--color-accent-primary);
+    outline-offset: 2px;
   }
 
   /* Timecode readout on the frame edge */
@@ -1203,6 +1349,7 @@
     position: absolute;
     right: var(--space-sm);
     bottom: var(--space-sm);
+    z-index: 2;
     padding: 2px var(--space-sm);
     background: rgba(14, 13, 12, 0.82);
     border-radius: 4px;
@@ -1210,16 +1357,7 @@
     font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
     color: var(--color-text-primary);
-  }
-
-  .transform-arrow {
-    color: var(--color-text-muted);
-    display: flex;
-  }
-
-  .transform-arrow svg {
-    width: 24px;
-    height: 24px;
+    pointer-events: none;
   }
 
   /* Metrics are one mono line under the frames. */

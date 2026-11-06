@@ -140,7 +140,7 @@ DEFAULT_MODEL = "sd-turbo"
 class AppConfig(BaseModel):
     """Application configuration."""
     # Server settings
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"  # no authentication: bind loopback unless HOST says otherwise
     port: int = 7860
     reload: bool = False
 
@@ -166,7 +166,7 @@ class AppConfig(BaseModel):
 
 # Load config from environment or use defaults
 config = AppConfig(
-    host=os.getenv("HOST", "0.0.0.0"),
+    host=os.getenv("HOST", "127.0.0.1"),
     port=int(os.getenv("PORT", "7860")),
     videos_dir=os.getenv("VIDEOS_DIR", "videos"),
     engines_dir=os.getenv("ENGINES_DIR", "engines"),

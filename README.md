@@ -373,9 +373,10 @@ draw-realtime/
 Environment variables:
 
 ```bash
-HOST=0.0.0.0          # Server bind address
+HOST=127.0.0.1        # Server bind address (default loopback; the API has no authentication, so set 0.0.0.0 only on a trusted network)
 PORT=7860             # Server port
 CORS_ORIGINS=http://localhost:7860,http://127.0.0.1:7860   # Allowed browser origins (default: local UI)
+ALLOWED_HOSTS=        # Extra DNS names the service may be addressed by (IPs and localhost always allowed)
 VIDEOS_DIR=videos     # Input videos directory
 ENGINES_DIR=engines   # TensorRT engines cache
 DEBUG=true            # Enable debug logging

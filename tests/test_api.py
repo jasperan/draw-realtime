@@ -80,7 +80,7 @@ def client(mock_deps):
         test_app = App()
 
         from fastapi.testclient import TestClient
-        yield TestClient(test_app.app)
+        yield TestClient(test_app.app, base_url="http://localhost")
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +325,7 @@ class TestCorsPolicy:
     def test_arbitrary_origin_is_not_reflected(self, client):
         resp = client.get("/api/settings", headers={"Origin": "https://evil.example"})
 
-        assert resp.status_code == 200
+        assert resp.status_code == 403
         allow_origin = resp.headers.get("access-control-allow-origin")
         assert allow_origin != "https://evil.example"
         assert allow_origin != "*"
@@ -378,3 +378,34 @@ class TestMultistyleProcess:
             data={"uploaded_file": "../secret.mp4"},
         )
         assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Request authority guard (foreign Origin / unexpected Host)
+# ---------------------------------------------------------------------------
+
+class TestRequestAuthorityGuard:
+    def test_foreign_origin_upload_rejected(self, client, mock_deps):
+        resp = client.post(
+            "/api/upload",
+            files={"file": ("x.mp4", b"data", "video/mp4")},
+            headers={"Origin": "https://evil.example"},
+        )
+        assert resp.status_code == 403
+        assert list(mock_deps["processor"].uploads_dir.iterdir()) == []
+
+    def test_foreign_host_read_rejected(self, client):
+        resp = client.get("/api/settings", headers={"Host": "attacker.example:7860"})
+        assert resp.status_code == 403
+
+    def test_local_ui_origin_and_ip_host_allowed(self, client):
+        assert client.get(
+            "/api/settings", headers={"Origin": "http://localhost:7860"}
+        ).status_code == 200
+        assert client.get(
+            "/api/settings", headers={"Host": "192.168.1.5:7860", "Origin": "http://192.168.1.5:7860"}
+        ).status_code == 200
+
+    def test_allowed_hosts_env(self, client, monkeypatch):
+        monkeypatch.setenv("ALLOWED_HOSTS", "box.lan")
+        assert client.get("/api/settings", headers={"Host": "box.lan:7860"}).status_code == 200

@@ -1,6 +1,7 @@
 """StreamDiffusion Video-to-Video Demo - FastAPI Application."""
 
 import json
+import ipaddress
 import logging
 import mimetypes
 import os
@@ -9,6 +10,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import cv2
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Form
@@ -75,6 +77,36 @@ def _cors_origins() -> list[str]:
     if configured:
         return [origin.strip() for origin in configured.split(",") if origin.strip()]
     return [f"http://localhost:{config.port}", f"http://127.0.0.1:{config.port}"]
+
+
+def _allowed_hostnames() -> set[str]:
+    """Hostnames a request may address: localhost plus ALLOWED_HOSTS entries.
+
+    IP literals are always accepted (DNS rebinding needs a DNS name).
+    """
+    extra = os.getenv("ALLOWED_HOSTS", "")
+    return {"localhost"} | {h.strip().lower() for h in extra.split(",") if h.strip()}
+
+
+def _host_allowed(host_header: str) -> bool:
+    try:
+        hostname = urlsplit(f"//{host_header}").hostname
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return hostname.lower() in _allowed_hostnames()
+
+
+def _origin_allowed(origin: str, host_header: str, allowed_origins: list[str]) -> bool:
+    """Allow configured UI origins and the service's own origin (same-origin UI)."""
+    if origin in allowed_origins:
+        return True
+    return urlsplit(origin).netloc.lower() == host_header.lower() and bool(host_header)
 
 
 def _remove_if_exists(path: Path | str) -> None:
@@ -234,12 +266,27 @@ class App:
         # (or wildcard + credentials, which browsers only tolerate by
         # echoing the request origin) would hand any visited site the full
         # job/upload/delete API. See _cors_origins for the allowlist.
+        allowed_origins = _cors_origins()
         self.app.add_middleware(
             CORSMiddleware,
-            allow_origins=_cors_origins(),
+            allow_origins=allowed_origins,
             allow_methods=["*"],
             allow_headers=["*"],
         )
+
+        # CORS only gates what a browser may *read*; simple cross-site POSTs
+        # still execute and a DNS-rebinding page is same-origin. Reject, before
+        # routing, requests with a foreign Origin or an unexpected Host name.
+        # Registered after CORS so it runs first.
+        @self.app.middleware("http")
+        async def _request_authority_guard(request, call_next):
+            host_header = request.headers.get("host", "")
+            if not _host_allowed(host_header):
+                return JSONResponse({"detail": "Unexpected Host"}, status_code=403)
+            origin = request.headers.get("origin")
+            if origin is not None and not _origin_allowed(origin, host_header, allowed_origins):
+                return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
+            return await call_next(request)
 
     def _setup_routes(self):
         """Set up API routes."""

@@ -74,12 +74,18 @@ def test_default_model_exists():
     assert DEFAULT_MODEL in MODELS
 
 
+def test_default_host_is_loopback_without_env():
+    from app.config import AppConfig
+
+    assert AppConfig().host == "127.0.0.1"
+
+
 def test_app_config_defaults():
     """AppConfig uses sensible defaults."""
     from app.config import AppConfig
 
     cfg = AppConfig()
-    assert cfg.host == "0.0.0.0"
+    assert cfg.host == "127.0.0.1"
     assert cfg.port == 7860
     assert cfg.width == 512
     assert cfg.height == 512

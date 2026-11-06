@@ -392,7 +392,7 @@ class TestMonarchRTAPI:
     def client(self, mock_deps):
         from fastapi.testclient import TestClient
         from app.main import app
-        return TestClient(app)
+        return TestClient(app, base_url="http://localhost")
 
     def test_settings_includes_monarchrt_available(self, client, mock_deps):
         """Settings endpoint includes monarchrt_available flag."""

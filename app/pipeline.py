@@ -315,13 +315,13 @@ class Pipeline:
 
             if not quantized_path.exists():
                 print(f"Quantized model not found at: {quantized_path}")
-                print(f"Run 'python scripts/quantize_flux.py' first")
+                print("Run 'python scripts/quantize_flux.py' first")
                 return False
 
             print(f"Loading quantized FLUX model from: {quantized_path}")
 
             # Load base FLUX pipeline
-            print(f"Loading base FLUX.2 Klein pipeline...")
+            print("Loading base FLUX.2 Klein pipeline...")
             self.flux_pipe = Flux2KleinPipeline.from_pretrained(
                 model_config.id,
                 torch_dtype=torch.bfloat16,

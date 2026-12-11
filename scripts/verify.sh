@@ -70,6 +70,12 @@ else
     skip_check "pytest" "pytest is not installed; install requirements-dev.txt"
 fi
 
+if python3 -m ruff --version >/dev/null 2>&1; then
+    run_check "ruff lint" python3 -m ruff check
+else
+    skip_check "ruff lint" "ruff is not installed; install requirements-dev.txt"
+fi
+
 if has_command npm; then
     if [[ -d frontend/node_modules ]]; then
         run_check "frontend build" npm run build --prefix frontend

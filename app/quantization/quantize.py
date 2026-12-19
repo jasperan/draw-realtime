@@ -157,7 +157,7 @@ def quantize_unet(
     }
 
     if verbose:
-        print(f"\nQuantization complete:")
+        print("\nQuantization complete:")
         print(f"  Layers quantized: {stats['num_layers']}")
         print(f"  Original size: {stats['original_mb']:.2f} MB")
         print(f"  Quantized size: {stats['quantized_mb']:.2f} MB")

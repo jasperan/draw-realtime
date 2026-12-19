@@ -39,6 +39,16 @@ dev = [
 # must not be swept up by pytest collection.
 testpaths = ["tests"]
 
+[tool.ruff]
+# README's conda runtime is Python 3.10; requires-python above only gates the uv dev env.
+target-version = "py310"
+# Vendored library, optional submodule, and gitignored exploratory GPU scripts.
+extend-exclude = ["StreamDiffusion", "MonarchRT", "scripts"]
+
+[tool.ruff.lint.per-file-ignores]
+# sys.path is extended before these imports on purpose.
+"app/pipeline.py" = ["E402"]
+
 [tool.uv]
 
 [[tool.uv.index]]

@@ -1,0 +1,235 @@
+@import '@fontsource-variable/archivo/wdth.css';
+
+/*
+ * An animator's bench. Surfaces are exactly neutral greys, so the interface
+ * never tints how you judge a picture. Two pencils carry meaning: non-photo
+ * blue is always your input, red is recording and trouble.
+ */
+:root {
+  --bench: #c9c9c9;
+  --bench-deep: #b5b5b5;
+  --panel: #dcdcdc;
+  --panel-up: #ebebeb;
+  --paper: #fcfcfc;
+
+  --ink: #191919;
+  --ink-2: #3d3d3d;
+  --ink-3: #505050;
+
+  --blue: #9bd8f2;
+  --blue-ink: #0b5a7c;
+  --red: #b92d1a;
+
+  --line: rgb(0 0 0 / 0.14);
+  --line-strong: rgb(0 0 0 / 0.3);
+
+  --radius: 4px;
+  --ease: cubic-bezier(0.2, 0.8, 0.3, 1);
+
+  color: var(--ink);
+  background: var(--bench);
+  font: 400 14px/20px 'Archivo Variable', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+p,
+figure,
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  min-width: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue-ink);
+  outline-offset: 2px;
+}
+
+.label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.note {
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+
+.trouble {
+  color: var(--red);
+  font-weight: 500;
+}
+
+.title {
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: 560;
+  font-stretch: 112%;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+/* Buttons */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel-up);
+  font-weight: 500;
+  text-decoration: none;
+  color: var(--ink);
+  transition: background-color 120ms var(--ease);
+}
+
+.button:hover:not(:disabled) {
+  background: var(--paper);
+}
+
+.button:active:not(:disabled) {
+  background: var(--panel);
+}
+
+.button.primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.button.primary:hover:not(:disabled) {
+  background: var(--ink-2);
+}
+
+.button:disabled {
+  color: var(--ink-3);
+  background: transparent;
+  border-color: var(--line);
+}
+
+.button svg,
+.icon svg {
+  flex: none;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-2);
+  transition: background-color 120ms var(--ease);
+}
+
+.icon:hover:not(:disabled) {
+  background: rgb(0 0 0 / 0.08);
+  color: var(--ink);
+}
+
+.icon:disabled {
+  opacity: 0.35;
+}
+
+.icon[aria-pressed='true'] {
+  background: var(--blue);
+  color: var(--ink);
+}
+
+/* One of a few */
+.choice {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bench-deep);
+}
+
+.choice button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: 500;
+  transition: background-color 120ms var(--ease);
+}
+
+.choice button:hover {
+  color: var(--ink);
+}
+
+.choice button[aria-pressed='true'] {
+  background: var(--panel-up);
+  color: var(--ink);
+}
+
+.field {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--paper);
+  resize: none;
+}
+
+.field::placeholder {
+  color: var(--ink-3);
+}
+
+select.field {
+  min-height: 36px;
+  padding-block: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

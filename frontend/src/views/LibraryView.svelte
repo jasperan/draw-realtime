@@ -1,0 +1,179 @@
+<script lang="ts">
+  import { Download, Trash2 } from '@lucide/svelte';
+  import { clock, message, request, type Output, type Settings } from '../lib/api';
+  import { useOnClip } from '../lib/handoff.svelte';
+
+  let { settings }: { settings: Settings } = $props();
+
+  let outputs = $state<Output[] | null>(null);
+  let error = $state('');
+  let playing = $state<Output | null>(null);
+  let dialog: HTMLDialogElement;
+
+  const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+  async function load() {
+    try {
+      outputs = (await request<{ outputs: Output[] }>('/api/outputs')).outputs;
+    } catch (failure) {
+      error = message(failure);
+    }
+  }
+  void load();
+
+  function percent(value: number | undefined): string {
+    return String(Math.round((value ?? 0) * 100));
+  }
+
+  /** "Oil, SD-Turbo, strength 45, grain 35, variation 2" */
+  function look({ made_with: made }: Output): string {
+    if (!made) return '';
+    const parts = [made.medium ? settings.mediums[made.medium] : made.style, settings.models[made.model]?.name ?? made.model];
+    if (made.strength !== undefined) parts.push(`strength ${percent(made.strength)}, grain ${percent(made.grain)}`);
+    if (made.seed !== undefined) parts.push(`variation ${made.seed}`);
+    const text = parts.filter(Boolean).join(', ');
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function open(output: Output) {
+    playing = output;
+    dialog.showModal();
+  }
+
+  async function remove(output: Output) {
+    if (!confirm(`Delete ${output.filename}? The file is removed from disk`)) return;
+    try {
+      await request(`/api/output/${encodeURIComponent(output.filename)}`, { method: 'DELETE' });
+      outputs = outputs?.filter(({ filename }) => filename !== output.filename) ?? null;
+    } catch (failure) {
+      error = message(failure);
+    }
+  }
+</script>
+
+<div class="page">
+  <h2 class="title">Library</h2>
+  {#if error}<p class="trouble">{error}</p>{/if}
+  {#if outputs?.length === 0}
+    <p class="note">Nothing rendered yet. Clips you render land here, and in the outputs folder on disk.</p>
+  {:else if outputs}
+    <div class="grid">
+      {#each outputs as output (output.filename)}
+        <article>
+          <button class="thumb" type="button" aria-label="Play {output.filename}" onclick={() => open(output)}>
+            <img src={output.thumbnail} alt="" loading="lazy" />
+            <span>{clock(output.duration, output.duration < 10)}</span>
+          </button>
+          <div class="meta">
+            <h3 title={output.filename}>{output.made_with?.prompt || output.filename}</h3>
+            <p class="note">
+              {#if output.made_with}{look(output)}<br />{/if}
+              {day.format(new Date(output.created_at))}, {output.width} × {output.height}, {output.size_human}
+            </p>
+          </div>
+          <div class="actions">
+            {#if output.made_with?.source && !output.made_with.style}
+              <button class="again" type="button" onclick={() => useOnClip(output.made_with!)}>Use these settings</button>
+            {/if}
+            <a class="icon" href="/api/output/{encodeURIComponent(output.filename)}" download={output.filename} aria-label="Save"><Download size={16} /></a>
+            <button class="icon" type="button" aria-label="Delete" onclick={() => remove(output)}><Trash2 size={16} /></button>
+          </div>
+        </article>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<dialog bind:this={dialog} onclose={() => (playing = null)} onclick={(event) => event.target === dialog && dialog.close()}>
+  {#if playing}
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video src="/api/output/{encodeURIComponent(playing.filename)}" controls loop playsinline></video>
+  {/if}
+</dialog>
+
+<style>
+  .page {
+    display: grid;
+    gap: 24px;
+    padding: 32px 24px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 24px 16px;
+  }
+
+  article {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 8px;
+  }
+
+  .thumb {
+    position: relative;
+    padding: 0;
+    border: 0;
+    background: var(--bench-deep);
+    aspect-ratio: 16 / 9;
+  }
+
+  .thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .thumb span {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    padding: 0 6px;
+    border-radius: 2px;
+    background: var(--paper);
+  }
+
+  h3 {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+  }
+
+  .actions a {
+    margin-left: auto;
+  }
+
+  .again {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--blue-ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  dialog {
+    max-width: min(92vw, 1100px);
+    max-height: 90dvh;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  dialog::backdrop {
+    background: rgb(40 40 40 / 0.8);
+  }
+
+  dialog video {
+    display: block;
+    max-width: 100%;
+    max-height: 90dvh;
+  }
+</style>

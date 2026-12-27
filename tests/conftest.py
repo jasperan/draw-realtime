@@ -24,6 +24,7 @@ sys.modules.setdefault("streamdiffusion", MagicMock())
 # Temp directory fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def tmp_dir(tmp_path):
     """Provide a temporary directory that is cleaned up after the test."""
@@ -66,19 +67,22 @@ def previews_dir(tmp_path):
 # Dummy video creation helpers
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def create_dummy_video(tmp_path):
     """Factory fixture that creates a minimal valid video file using raw bytes.
 
     Returns a callable(filename, dir=None) -> Path.
     """
+
     def _create(filename="test.mp4", directory=None):
         directory = directory or tmp_path
         video_path = Path(directory) / filename
         # Create a minimal MP4 file using opencv if available, otherwise raw bytes
         try:
             import cv2
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             writer = cv2.VideoWriter(str(video_path), fourcc, 30.0, (64, 64))
             for _ in range(10):
                 frame = np.random.randint(0, 255, (64, 64, 3), dtype=np.uint8)
@@ -86,7 +90,7 @@ def create_dummy_video(tmp_path):
             writer.release()
         except ImportError:
             # Fallback: write minimal bytes so the file exists
-            video_path.write_bytes(b'\x00' * 1024)
+            video_path.write_bytes(b"\x00" * 1024)
         return video_path
 
     return _create
@@ -102,6 +106,7 @@ def dummy_pil_image():
 # Mock pipeline / model fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def mock_pipeline():
     """A mock Pipeline object that does not require GPU or real models."""
@@ -114,16 +119,13 @@ def mock_pipeline():
         "monarchrt-wan": "MonarchRT Wan2.1 (high quality, bidirectional)",
     }
     pipeline.get_output_resolution.return_value = (512, 512)
-    pipeline.predict.return_value = Image.fromarray(
-        np.zeros((512, 512, 3), dtype=np.uint8)
-    )
+    pipeline.predict.return_value = Image.fromarray(np.zeros((512, 512, 3), dtype=np.uint8))
     pipeline.load_model.return_value = True
     pipeline.update_prompt.return_value = None
     pipeline.current_pipeline_type = "streamdiffusion"
     # MonarchRT support
     pipeline.generate_video.return_value = [
-        Image.fromarray(np.zeros((480, 832, 3), dtype=np.uint8))
-        for _ in range(21)
+        Image.fromarray(np.zeros((480, 832, 3), dtype=np.uint8)) for _ in range(21)
     ]
     return pipeline
 
@@ -137,13 +139,14 @@ def mock_monarchrt_pipeline():
     monarchrt.mode = "causal"
     monarchrt.device = "cuda"
     monarchrt.generate_video.return_value = [
-        Image.fromarray(np.random.randint(0, 255, (480, 832, 3), dtype=np.uint8))
-        for _ in range(21)
+        Image.fromarray(np.random.randint(0, 255, (480, 832, 3), dtype=np.uint8)) for _ in range(21)
     ]
     monarchrt.load_causal_model.return_value = True
     monarchrt.load_bidirectional_model.return_value = True
     monarchrt.get_info.return_value = {
-        "loaded": True, "mode": "causal", "device": "cuda",
+        "loaded": True,
+        "mode": "causal",
+        "device": "cuda",
         "monarchrt_available": True,
     }
     return monarchrt
@@ -152,6 +155,5 @@ def mock_monarchrt_pipeline():
 @pytest.fixture
 def mock_torch_cuda():
     """Patch torch.cuda so GPU calls don't fail."""
-    with patch("torch.cuda.is_available", return_value=False), \
-         patch("torch.cuda.empty_cache"):
+    with patch("torch.cuda.is_available", return_value=False), patch("torch.cuda.empty_cache"):
         yield

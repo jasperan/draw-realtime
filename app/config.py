@@ -7,12 +7,19 @@ import os
 
 class ModelConfig(BaseModel):
     """Configuration for a diffusion model."""
+
     id: str
+    name: str = ""  # Short label for menus
     use_lcm_lora: bool = False
     description: str = ""
     pipeline_type: Literal[
-        "streamdiffusion", "streamdiffusion-quantized", "diffusers",
-        "flux", "flux-quantized", "flux-4bit", "monarchrt",
+        "streamdiffusion",
+        "streamdiffusion-quantized",
+        "diffusers",
+        "flux",
+        "flux-quantized",
+        "flux-4bit",
+        "monarchrt",
     ] = "streamdiffusion"
     lora_id: str = ""  # Optional LoRA to load
     num_inference_steps: int = 1  # For diffusers/flux pipeline
@@ -37,27 +44,31 @@ class ModelConfig(BaseModel):
 MODELS: Dict[str, ModelConfig] = {
     "sd-turbo": ModelConfig(
         id="stabilityai/sd-turbo",
+        name="SD-Turbo",
         use_lcm_lora=False,
-        description="SD-Turbo (fast, lower quality)",
+        description="Fastest. Drives the live canvas and is the default for clips",
         pipeline_type="streamdiffusion",
     ),
     "sd15-lcm": ModelConfig(
-        id="runwayml/stable-diffusion-v1-5",
+        id="stable-diffusion-v1-5/stable-diffusion-v1-5",
+        name="SD 1.5 + LCM",
         use_lcm_lora=True,
-        description="SD 1.5 + LCM-LoRA (slower, higher quality)",
+        description="Stable Diffusion 1.5 with the LCM LoRA, four-step family",
         pipeline_type="streamdiffusion",
     ),
     "hyper-sdxl": ModelConfig(
         id="stabilityai/stable-diffusion-xl-base-1.0",
+        name="Hyper-SDXL",
         use_lcm_lora=False,
-        description="Hyper-SDXL 1-step (fastest, SDXL quality)",
+        description="SDXL base with ByteDance's one-step LoRA",
         pipeline_type="diffusers",
         lora_id="ByteDance/Hyper-SD",
         num_inference_steps=1,
     ),
     "flux2-klein": ModelConfig(
         id="black-forest-labs/FLUX.2-klein-4B",
-        description="FLUX.2 Klein 4B (best quality, recommended)",
+        name="FLUX.2 klein 4B",
+        description="The best pictures for clips, seconds per frame. Needs 18 GB free",
         pipeline_type="flux",
         num_inference_steps=4,
         guidance_scale=1.0,
@@ -67,16 +78,18 @@ MODELS: Dict[str, ModelConfig] = {
     # 1.58-bit Quantized Models (BitNet-style PTQ)
     "sd-turbo-1.58bit": ModelConfig(
         id="stabilityai/sd-turbo",
+        name="SD-Turbo 1.58-bit",
         use_lcm_lora=False,
-        description="SD-Turbo 1.58-bit (faster, lower memory)",
+        description="Research only. The ternary U-Net produces noise",
         pipeline_type="streamdiffusion-quantized",
         base_model="sd-turbo",
         quantized_path="models/quantized/sd-turbo-1.58bit",
     ),
     "sd15-lcm-1.58bit": ModelConfig(
-        id="runwayml/stable-diffusion-v1-5",
+        id="stable-diffusion-v1-5/stable-diffusion-v1-5",
+        name="SD 1.5 + LCM 1.58-bit",
         use_lcm_lora=True,
-        description="SD 1.5 + LCM 1.58-bit (faster, lower memory)",
+        description="Research only. Rounding SD-Turbo the same way destroyed its pictures",
         pipeline_type="streamdiffusion-quantized",
         base_model="sd15-lcm",
         quantized_path="models/quantized/sd15-lcm-1.58bit",
@@ -84,7 +97,8 @@ MODELS: Dict[str, ModelConfig] = {
     # FLUX Quantized Models
     "flux-klein-1.58bit": ModelConfig(
         id="black-forest-labs/FLUX.2-klein-4B",
-        description="FLUX.2 Klein 1.58-bit (faster, lower memory) [QUALITY ISSUES]",
+        name="FLUX.2 klein 1.58-bit",
+        description="Research only. Rounding SD-Turbo the same way destroyed its pictures",
         pipeline_type="flux-quantized",
         base_model="flux2-klein",
         quantized_path="models/quantized/flux-klein-1.58bit",
@@ -96,7 +110,8 @@ MODELS: Dict[str, ModelConfig] = {
     # FLUX 4-bit Quantization (for lower VRAM GPUs)
     "flux-klein-4bit": ModelConfig(
         id="black-forest-labs/FLUX.2-klein-4B",
-        description="FLUX.2 Klein 4-bit NF4 (36% less VRAM, same quality)",
+        name="FLUX.2 klein 4-bit",
+        description="The best pictures for clips, seconds per frame. Needs 7 GB free",
         pipeline_type="flux-4bit",
         num_inference_steps=4,
         guidance_scale=1.0,
@@ -106,7 +121,8 @@ MODELS: Dict[str, ModelConfig] = {
     # MonarchRT Models (real-time video generation via Monarch attention DiT)
     "monarchrt-sf": ModelConfig(
         id="Infini-AI-Lab/MonarchRT",
-        description="MonarchRT Self-Forcing (real-time 16fps, autoregressive)",
+        name="MonarchRT Self-Forcing",
+        description="Autoregressive text-to-video",
         pipeline_type="monarchrt",
         monarchrt_mode="causal",
         monarchrt_config="MonarchRT/configs/self_forcing_monarch_dmd.yaml",
@@ -120,7 +136,8 @@ MODELS: Dict[str, ModelConfig] = {
     ),
     "monarchrt-wan": ModelConfig(
         id="Infini-AI-Lab/MonarchRT",
-        description="MonarchRT Wan2.1 (high quality, bidirectional)",
+        name="MonarchRT Wan2.1",
+        description="Bidirectional text-to-video, 50 steps",
         pipeline_type="monarchrt",
         monarchrt_mode="bidirectional",
         monarchrt_model_name="Wan2.1-T2V-1.3B",
@@ -139,6 +156,7 @@ DEFAULT_MODEL = "sd-turbo"
 
 class AppConfig(BaseModel):
     """Application configuration."""
+
     # Server settings
     host: str = "127.0.0.1"  # no authentication: bind loopback unless HOST says otherwise
     port: int = 7860
@@ -153,12 +171,9 @@ class AppConfig(BaseModel):
     # Pipeline settings
     width: int = 512
     height: int = 512
-    acceleration: Literal["none", "xformers", "tensorrt"] = "tensorrt"
+    # TensorRT is opt-in: it needs extra packages and cannot run the live canvas.
+    acceleration: Literal["none", "xformers", "tensorrt"] = "xformers"
     use_tiny_vae: bool = True
-
-    # Connection settings
-    max_queue_size: int = 4
-    timeout: int = 0  # 0 = no timeout
 
     # Debug
     debug: bool = False
@@ -170,6 +185,7 @@ config = AppConfig(
     port=int(os.getenv("PORT", "7860")),
     videos_dir=os.getenv("VIDEOS_DIR", "videos"),
     engines_dir=os.getenv("ENGINES_DIR", "engines"),
+    acceleration=os.getenv("ACCELERATION", "xformers").lower(),
     debug=os.getenv("DEBUG", "").lower() == "true",
 )
 
@@ -181,6 +197,7 @@ DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, distorted"
 
 class PromptPreset(BaseModel):
     """A preset prompt with name and description."""
+
     prompt: str
     description: str
 
@@ -189,52 +206,141 @@ class PromptPreset(BaseModel):
 PROMPT_PRESETS: Dict[str, PromptPreset] = {
     "anime-ghibli": PromptPreset(
         prompt="anime style, studio ghibli inspired, soft colors, whimsical, magical atmosphere, hand-drawn, beautiful scenery, masterpiece",
-        description="Anime - Studio Ghibli"
+        description="Anime - Studio Ghibli",
     ),
     "anime-cyberpunk": PromptPreset(
         prompt="anime cyberpunk style, neon lights, futuristic city, makoto shinkai inspired, vibrant colors, detailed, cinematic lighting",
-        description="Anime - Cyberpunk"
+        description="Anime - Cyberpunk",
     ),
     "cyberpunk-neon": PromptPreset(
         prompt="cyberpunk neon city, futuristic, rain, neon lights reflecting on wet streets, high tech, vibrant colors, highly detailed",
-        description="Cyberpunk Neon City"
+        description="Cyberpunk Neon City",
     ),
     "oil-painting": PromptPreset(
         prompt="oil painting style, classical art, rich colors, visible brushstrokes, dramatic lighting, renaissance inspired, masterpiece",
-        description="Oil Painting - Classical"
+        description="Oil Painting - Classical",
     ),
     "watercolor": PromptPreset(
         prompt="watercolor painting, soft edges, flowing colors, artistic, delicate, paper texture, impressionist style, beautiful",
-        description="Watercolor Painting"
+        description="Watercolor Painting",
     ),
     "fantasy": PromptPreset(
         prompt="fantasy art style, magical, ethereal lighting, intricate details, epic, mystical atmosphere, trending on artstation",
-        description="Fantasy Art"
+        description="Fantasy Art",
     ),
     "dark-gothic": PromptPreset(
         prompt="dark gothic style, dramatic shadows, moody atmosphere, dark fantasy, cinematic, muted colors, haunting, detailed",
-        description="Dark Gothic"
+        description="Dark Gothic",
     ),
     "comic-pop": PromptPreset(
         prompt="comic book style, pop art, bold colors, thick outlines, halftone dots, dynamic, vibrant, graphic novel aesthetic",
-        description="Comic / Pop Art"
+        description="Comic / Pop Art",
     ),
     "photorealistic": PromptPreset(
         prompt="photorealistic, ultra detailed, 8k, professional photography, sharp focus, natural lighting, hyperrealistic",
-        description="Photorealistic"
+        description="Photorealistic",
     ),
     "impressionist": PromptPreset(
         prompt="impressionist painting style, visible brushstrokes, light and color, monet inspired, dreamy, soft focus, artistic",
-        description="Impressionist"
+        description="Impressionist",
     ),
     "pixel-art": PromptPreset(
         prompt="pixel art style, 16-bit, retro gaming aesthetic, vibrant colors, clean pixels, nostalgic, detailed sprites",
-        description="Pixel Art / Retro"
+        description="Pixel Art / Retro",
     ),
     "sketch": PromptPreset(
         prompt="pencil sketch, hand-drawn, detailed linework, crosshatching, artistic, monochrome, professional illustration",
-        description="Pencil Sketch"
+        description="Pencil Sketch",
     ),
 }
 
 DEFAULT_PRESET = "cyberpunk-neon"
+
+
+class Medium(BaseModel):
+    """What the canvas is redrawn in.
+
+    A few-step model at moderate strength keeps the colours it is given and
+    barely listens to words about technique. So a medium also prepares the paper:
+    it shifts the input's tone and gives it a grain of the right coarseness
+    before the model sees it.
+    """
+
+    name: str
+    lead: str
+    finish: str
+    emphasis: float = 1.0  # Pushes the text embedding away from the bare subject
+    saturation: float = 1.0
+    exposure: float = 1.0
+    contrast: float = 1.0
+    grain_size: int = 1  # Pixels per grain
+
+    def describe(self, subject: str) -> str:
+        return f"{self.lead} of {subject}, {self.finish}"
+
+
+MEDIUMS: Dict[str, Medium] = {
+    "photo": Medium(
+        name="Photograph",
+        lead="photograph",
+        finish="natural light, 35mm film",
+        emphasis=1.2,
+        contrast=1.05,
+    ),
+    "oil": Medium(
+        name="Oil",
+        lead="oil painting",
+        finish="thick visible brushstrokes, impasto",
+        emphasis=1.4,
+        saturation=1.05,
+        grain_size=4,
+    ),
+    "watercolour": Medium(
+        name="Watercolour",
+        lead="loose watercolour painting",
+        finish="white paper, wet washes, bleeding edges",
+        emphasis=1.4,
+        saturation=0.85,
+        exposure=1.1,
+        grain_size=2,
+    ),
+    "anime": Medium(
+        name="Anime film",
+        lead="anime film background painting",
+        finish="gouache, lush detail",
+        emphasis=1.25,
+        saturation=1.15,
+    ),
+    "woodblock": Medium(
+        name="Woodblock",
+        lead="ukiyo-e woodblock print",
+        finish="flat ink colours, black outlines",
+        emphasis=1.4,
+        saturation=0.75,
+    ),
+    "pencil": Medium(
+        name="Pencil",
+        lead="graphite pencil sketch",
+        finish="black and white, crosshatching on white paper",
+        emphasis=1.4,
+        saturation=0,
+        exposure=1.15,
+        contrast=0.85,
+    ),
+    "clay": Medium(
+        name="Clay",
+        lead="claymation miniature",
+        finish="handmade plasticine, soft studio light",
+        emphasis=1.4,
+        grain_size=3,
+    ),
+    "neon": Medium(
+        name="Neon night",
+        lead="night photograph",
+        finish="neon lights, rain, cinematic film still",
+        emphasis=1.2,
+        exposure=0.42,
+        saturation=1.4,
+        contrast=1.15,
+    ),
+}

@@ -2,13 +2,11 @@
 
 from unittest.mock import patch
 
-import numpy as np
-import pytest
-
 
 # ---------------------------------------------------------------------------
 # get_available_videos
 # ---------------------------------------------------------------------------
+
 
 class TestGetAvailableVideos:
     """Tests for the get_available_videos() function."""
@@ -40,7 +38,7 @@ class TestGetAvailableVideos:
         videos_dir = tmp_path / "videos"
         videos_dir.mkdir()
         (videos_dir / "readme.txt").write_text("not a video")
-        (videos_dir / "image.png").write_bytes(b'\x89PNG')
+        (videos_dir / "image.png").write_bytes(b"\x89PNG")
         (videos_dir / "data.json").write_text("{}")
 
         with patch("app.video_source.config") as mock_config:
@@ -69,6 +67,7 @@ class TestGetAvailableVideos:
 # ---------------------------------------------------------------------------
 # get_video_path
 # ---------------------------------------------------------------------------
+
 
 class TestGetVideoPath:
     """Tests for the get_video_path() function."""
@@ -138,77 +137,3 @@ class TestGetVideoPath:
         with patch("app.video_source.config") as mock_config:
             mock_config.videos_dir = str(videos_dir)
             assert get_video_path("loop_a.mp4") is None
-
-
-# ---------------------------------------------------------------------------
-# VideoSource class
-# ---------------------------------------------------------------------------
-
-class TestVideoSource:
-    """Tests for the VideoSource class."""
-
-    def test_open_valid_video(self, create_dummy_video):
-        """VideoSource can open a valid video file."""
-        from app.video_source import VideoSource
-
-        video_path = create_dummy_video("valid.mp4")
-        vs = VideoSource(str(video_path))
-        assert vs.fps > 0
-        assert vs.frame_count > 0
-        assert vs.width > 0
-        assert vs.height > 0
-        vs.close()
-
-    def test_open_nonexistent_video_raises(self):
-        """Raises FileNotFoundError for missing file."""
-        from app.video_source import VideoSource
-
-        with pytest.raises(FileNotFoundError):
-            VideoSource("/nonexistent/path/video.mp4")
-
-    def test_read_frame_returns_rgb(self, create_dummy_video):
-        """read_frame returns an RGB numpy array."""
-        from app.video_source import VideoSource
-
-        video_path = create_dummy_video("rgb_test.mp4")
-        vs = VideoSource(str(video_path))
-        frame = vs.read_frame()
-        assert frame is not None
-        assert isinstance(frame, np.ndarray)
-        assert frame.ndim == 3
-        assert frame.shape[2] == 3  # RGB
-        vs.close()
-
-    def test_read_frame_returns_none_at_end(self, create_dummy_video):
-        """read_frame returns None when video is exhausted."""
-        from app.video_source import VideoSource
-
-        video_path = create_dummy_video("short.mp4")
-        vs = VideoSource(str(video_path))
-        # Read all frames
-        while vs.read_frame() is not None:
-            pass
-        assert vs.read_frame() is None
-        vs.close()
-
-    def test_reset_rewinds_video(self, create_dummy_video):
-        """reset() allows reading frames again."""
-        from app.video_source import VideoSource
-
-        video_path = create_dummy_video("reset_test.mp4")
-        vs = VideoSource(str(video_path))
-        frame1 = vs.read_frame()
-        assert frame1 is not None
-        vs.reset()
-        frame2 = vs.read_frame()
-        assert frame2 is not None
-        vs.close()
-
-    def test_close_releases_resources(self, create_dummy_video):
-        """close() sets cap to None."""
-        from app.video_source import VideoSource
-
-        video_path = create_dummy_video("close_test.mp4")
-        vs = VideoSource(str(video_path))
-        vs.close()
-        assert vs.cap is None

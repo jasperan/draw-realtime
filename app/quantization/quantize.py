@@ -42,9 +42,7 @@ def find_linear_layers(
             linear_layers.append((full_name, module))
         else:
             # Recurse into children
-            linear_layers.extend(
-                find_linear_layers(module, full_name, skip_patterns)
-            )
+            linear_layers.extend(find_linear_layers(module, full_name, skip_patterns))
 
     return linear_layers
 

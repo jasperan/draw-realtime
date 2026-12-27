@@ -10,6 +10,7 @@ import torch
 # Packing / Unpacking (packing.py)
 # ---------------------------------------------------------------------------
 
+
 class TestPackTernaryWeights:
     def test_round_trip_basic(self):
         """pack + unpack produces original tensor."""
@@ -136,6 +137,7 @@ class TestGetPackedSize:
 # BitLinear (bitlinear.py)
 # ---------------------------------------------------------------------------
 
+
 class TestBitLinear:
     def test_forward_shape(self):
         """BitLinear forward produces correct output shape."""
@@ -220,6 +222,7 @@ class TestBitLinear:
 # ---------------------------------------------------------------------------
 # Save / Load utilities (utils.py)
 # ---------------------------------------------------------------------------
+
 
 class TestSaveLoadQuantized:
     def test_save_creates_files(self, tmp_path):

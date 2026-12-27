@@ -15,6 +15,7 @@ from PIL import Image
 # MonarchRT Pipeline Wrapper Tests
 # ---------------------------------------------------------------------------
 
+
 class TestMonarchRTPipelineWrapper:
     """Tests for app/monarchrt_pipeline.py."""
 
@@ -23,6 +24,7 @@ class TestMonarchRTPipelineWrapper:
         with patch("app.monarchrt_pipeline._monarchrt_available", None):
             with patch.dict(sys.modules, {"torch": MagicMock()}):
                 import app.monarchrt_pipeline as mrt
+
                 mrt._monarchrt_available = None  # Reset cache
                 with patch("torch.cuda.is_available", return_value=False):
                     # Need to reimport to clear cache
@@ -33,15 +35,19 @@ class TestMonarchRTPipelineWrapper:
     def test_is_monarchrt_available_with_package(self):
         """Returns True when monarch_rt package is importable."""
         import app.monarchrt_pipeline as mrt
+
         mrt._monarchrt_available = None
 
         mock_torch = MagicMock()
         mock_torch.cuda.is_available.return_value = True
 
-        with patch.dict(sys.modules, {
-            "torch": mock_torch,
-            "monarch_rt": MagicMock(),
-        }):
+        with patch.dict(
+            sys.modules,
+            {
+                "torch": mock_torch,
+                "monarch_rt": MagicMock(),
+            },
+        ):
             mrt._monarchrt_available = None
             result = mrt.is_monarchrt_available()
             assert result is True
@@ -49,6 +55,7 @@ class TestMonarchRTPipelineWrapper:
     def test_is_monarchrt_available_with_directory(self, tmp_path):
         """Returns True when MonarchRT directory exists with expected structure."""
         import app.monarchrt_pipeline as mrt
+
         mrt._monarchrt_available = None
 
         # Create fake MonarchRT directory structure
@@ -117,8 +124,8 @@ class TestMonarchRTPipelineWrapper:
         assert MonarchRTPipeline._align_frame_count(20) == 21  # rounds up
         assert MonarchRTPipeline._align_frame_count(22) == 25  # rounds up
         assert MonarchRTPipeline._align_frame_count(81) == 81  # already aligned
-        assert MonarchRTPipeline._align_frame_count(5) == 5    # already aligned
-        assert MonarchRTPipeline._align_frame_count(6) == 9    # rounds up
+        assert MonarchRTPipeline._align_frame_count(5) == 5  # already aligned
+        assert MonarchRTPipeline._align_frame_count(6) == 9  # rounds up
 
     def test_cleanup(self):
         """cleanup frees resources and resets state."""
@@ -152,6 +159,7 @@ class TestMonarchRTPipelineWrapper:
 # ---------------------------------------------------------------------------
 # Config Tests
 # ---------------------------------------------------------------------------
+
 
 class TestMonarchRTConfig:
     """Tests for MonarchRT entries in app/config.py."""
@@ -204,6 +212,7 @@ class TestMonarchRTConfig:
 # Pipeline Integration Tests
 # ---------------------------------------------------------------------------
 
+
 class TestPipelineMonarchRT:
     """Tests for MonarchRT in app/pipeline.py."""
 
@@ -212,7 +221,7 @@ class TestPipelineMonarchRT:
         from app.pipeline import Pipeline
 
         # Mock the __init__ to avoid loading a real model
-        with patch.object(Pipeline, 'load_model', return_value=True):
+        with patch.object(Pipeline, "load_model", return_value=True):
             pipe = Pipeline.__new__(Pipeline)
             pipe.device = "cpu"
             pipe.dtype = None
@@ -225,13 +234,13 @@ class TestPipelineMonarchRT:
             pipe.current_prompt = ""
             pipe.current_negative_prompt = ""
 
-            assert hasattr(pipe, 'monarchrt_pipe')
+            assert hasattr(pipe, "monarchrt_pipe")
 
     def test_generate_video_requires_monarchrt(self):
         """generate_video returns None if no MonarchRT model is loaded."""
         from app.pipeline import Pipeline
 
-        with patch.object(Pipeline, 'load_model', return_value=True):
+        with patch.object(Pipeline, "load_model", return_value=True):
             pipe = Pipeline.__new__(Pipeline)
             pipe.current_pipeline_type = "streamdiffusion"
             pipe.monarchrt_pipe = None
@@ -243,7 +252,7 @@ class TestPipelineMonarchRT:
         """_cleanup properly cleans up MonarchRT pipeline."""
         from app.pipeline import Pipeline
 
-        with patch.object(Pipeline, 'load_model', return_value=True):
+        with patch.object(Pipeline, "load_model", return_value=True):
             pipe = Pipeline.__new__(Pipeline)
             pipe.stream = None
             pipe.diffusers_pipe = None
@@ -259,6 +268,7 @@ class TestPipelineMonarchRT:
 # ---------------------------------------------------------------------------
 # Video Processor Tests
 # ---------------------------------------------------------------------------
+
 
 class TestVideoProcessorMonarchRT:
     """Tests for MonarchRT in app/video_processor.py."""
@@ -286,9 +296,7 @@ class TestVideoProcessorMonarchRT:
         assert "generated_" in job.output_path
 
     @pytest.mark.asyncio
-    async def test_process_generate_job_success(
-        self, outputs_dir, previews_dir, mock_pipeline
-    ):
+    async def test_process_generate_job_success(self, outputs_dir, previews_dir, mock_pipeline):
         """process_generate_job writes frames to video and completes."""
         from app.video_processor import VideoProcessor, JobStatus
 
@@ -300,8 +308,7 @@ class TestVideoProcessorMonarchRT:
         mock_pipeline.get_current_model.return_value = "monarchrt-sf"
         mock_pipeline.current_pipeline_type = "monarchrt"
         mock_pipeline.generate_video.return_value = [
-            Image.fromarray(np.zeros((480, 832, 3), dtype=np.uint8))
-            for _ in range(5)
+            Image.fromarray(np.zeros((480, 832, 3), dtype=np.uint8)) for _ in range(5)
         ]
 
         job = proc.create_generate_job(
@@ -323,9 +330,7 @@ class TestVideoProcessorMonarchRT:
         mock_pipeline.generate_video.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_process_generate_job_failure(
-        self, outputs_dir, previews_dir, mock_pipeline
-    ):
+    async def test_process_generate_job_failure(self, outputs_dir, previews_dir, mock_pipeline):
         """process_generate_job handles generation failure."""
         from app.video_processor import VideoProcessor, JobStatus
 
@@ -353,17 +358,19 @@ class TestVideoProcessorMonarchRT:
 # API Endpoint Tests
 # ---------------------------------------------------------------------------
 
+
 class TestMonarchRTAPI:
     """Tests for MonarchRT API endpoints in app/main.py."""
 
     @pytest.fixture
     def mock_deps(self):
         """Set up mocks for API testing."""
-        with patch("app.main.get_pipeline") as mock_get_pipeline, \
-             patch("app.main.get_processor") as mock_get_processor, \
-             patch("app.main.get_multistyle_processor"), \
-             patch("app.main.is_monarchrt_available") as mock_mrt_avail:
-
+        with (
+            patch("app.main.get_pipeline") as mock_get_pipeline,
+            patch("app.main.get_processor") as mock_get_processor,
+            patch("app.main.get_multistyle_processor"),
+            patch("app.main.unavailable_reason", return_value=None) as mock_reason,
+        ):
             mock_pipeline = MagicMock()
             mock_pipeline.get_available_models.return_value = {
                 "sd-turbo": "SD-Turbo",
@@ -372,35 +379,25 @@ class TestMonarchRTAPI:
             }
             mock_pipeline.get_current_model.return_value = "sd-turbo"
             mock_pipeline.generate_video.return_value = [
-                Image.fromarray(np.zeros((480, 832, 3), dtype=np.uint8))
-                for _ in range(5)
+                Image.fromarray(np.zeros((480, 832, 3), dtype=np.uint8)) for _ in range(5)
             ]
             mock_get_pipeline.return_value = mock_pipeline
 
             mock_processor = MagicMock()
             mock_get_processor.return_value = mock_processor
 
-            mock_mrt_avail.return_value = True
-
             yield {
                 "pipeline": mock_pipeline,
                 "processor": mock_processor,
-                "monarchrt_available": mock_mrt_avail,
+                "unavailable_reason": mock_reason,
             }
 
     @pytest.fixture
     def client(self, mock_deps):
         from fastapi.testclient import TestClient
         from app.main import app
-        return TestClient(app, base_url="http://localhost")
 
-    def test_settings_includes_monarchrt_available(self, client, mock_deps):
-        """Settings endpoint includes monarchrt_available flag."""
-        res = client.get("/api/settings")
-        assert res.status_code == 200
-        data = res.json()
-        assert "monarchrt_available" in data
-        assert data["monarchrt_available"] is True
+        return TestClient(app, base_url="http://localhost")
 
     def test_settings_includes_monarchrt_models(self, client, mock_deps):
         """Settings endpoint lists MonarchRT models."""
@@ -425,47 +422,61 @@ class TestMonarchRTAPI:
 
         mock_deps["processor"].create_generate_job.return_value = mock_job
 
-        res = client.post("/api/generate", data={
-            "prompt": "a cat playing",
-            "model": "monarchrt-sf",
-            "num_frames": "21",
-        })
+        res = client.post(
+            "/api/generate",
+            data={
+                "prompt": "a cat playing",
+                "model": "monarchrt-sf",
+                "num_frames": "41",
+                "seed": "7",
+            },
+        )
 
         assert res.status_code == 200
         data = res.json()
         assert data["job_id"] == "test123"
         assert data["prompt"] == "a cat playing"
         assert data["model"] == "monarchrt-sf"
-        mock_deps["processor"].create_generate_job.assert_called_once()
+        requested = mock_deps["processor"].create_generate_job.call_args.kwargs
+        assert (requested["num_frames"], requested["seed"]) == (41, 7)
 
     def test_generate_rejects_non_monarchrt_model(self, client, mock_deps):
         """POST /api/generate rejects non-MonarchRT models."""
-        res = client.post("/api/generate", data={
-            "prompt": "test",
-            "model": "sd-turbo",
-        })
+        res = client.post(
+            "/api/generate",
+            data={
+                "prompt": "test",
+                "model": "sd-turbo",
+            },
+        )
 
         assert res.status_code == 400
         assert "not a MonarchRT model" in res.json()["detail"]
 
     def test_generate_rejects_when_unavailable(self, client, mock_deps):
         """POST /api/generate returns 503 when MonarchRT is not installed."""
-        mock_deps["monarchrt_available"].return_value = False
+        mock_deps["unavailable_reason"].return_value = "MonarchRT is not installed"
 
-        res = client.post("/api/generate", data={
-            "prompt": "test",
-            "model": "monarchrt-sf",
-        })
+        res = client.post(
+            "/api/generate",
+            data={
+                "prompt": "test",
+                "model": "monarchrt-sf",
+            },
+        )
 
         assert res.status_code == 503
         assert "not installed" in res.json()["detail"]
 
     def test_generate_rejects_unknown_model(self, client, mock_deps):
         """POST /api/generate rejects unknown models."""
-        res = client.post("/api/generate", data={
-            "prompt": "test",
-            "model": "monarchrt-nonexistent",
-        })
+        res = client.post(
+            "/api/generate",
+            data={
+                "prompt": "test",
+                "model": "monarchrt-nonexistent",
+            },
+        )
 
         assert res.status_code == 400
         assert "Unknown model" in res.json()["detail"]

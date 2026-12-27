@@ -44,23 +44,17 @@ class BitLinear(nn.Module):
         self.out_features = out_features
 
         # Scale factor for dequantization (computed during quantization)
-        self.register_buffer(
-            "weight_scale",
-            torch.ones(1, device=device, dtype=dtype or torch.float16)
-        )
+        self.register_buffer("weight_scale", torch.ones(1, device=device, dtype=dtype or torch.float16))
 
         # Ternary weights stored as int8 for memory efficiency
         # Values are {-1, 0, +1}
         self.register_buffer(
-            "weight_ternary",
-            torch.zeros(out_features, in_features, device=device, dtype=torch.int8)
+            "weight_ternary", torch.zeros(out_features, in_features, device=device, dtype=torch.int8)
         )
 
         # Bias is optional and kept in original precision
         if bias:
-            self.bias = nn.Parameter(
-                torch.zeros(out_features, device=device, dtype=dtype or torch.float16)
-            )
+            self.bias = nn.Parameter(torch.zeros(out_features, device=device, dtype=dtype or torch.float16))
         else:
             self.register_parameter("bias", None)
 

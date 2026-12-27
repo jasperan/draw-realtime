@@ -1,5 +1,6 @@
-"""StreamDiffusion Video-to-Video Demo - FastAPI Application."""
+"""draw-realtime server: live canvas, clip rendering and the web UI."""
 
+import asyncio
 import json
 import ipaddress
 import logging
@@ -7,24 +8,35 @@ import mimetypes
 import os
 import subprocess
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
-import cv2
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Form, WebSocket
 from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ValidationError
 
-from app.config import config, MODELS, DEFAULT_MODEL, DEFAULT_PROMPT, PROMPT_PRESETS, DEFAULT_PRESET
-from app.pipeline import get_pipeline
+from app.availability import describe_models, unavailable_reason
+from app.clip import probe_clip
+from app.config import (
+    DEFAULT_MODEL,
+    DEFAULT_PRESET,
+    DEFAULT_PROMPT,
+    MEDIUMS,
+    MODELS,
+    PROMPT_PRESETS,
+    config,
+)
+from app.library import VIDEO_EXTENSIONS, expire_uploads, read_note, remove_note, slug
+from app.live_session import LiveSession
+from app.pipeline import get_pipeline, gpu_lock, loaded_pipeline
 from app.video_source import get_available_videos, get_video_path
 from app.video_processor import get_processor
 from app.multistyle import get_multistyle_processor, STYLES as MULTISTYLE_STYLES
-from app.monarchrt_pipeline import is_monarchrt_available
 
 # Fix mime type on Windows
 mimetypes.add_type("application/javascript", ".js")
@@ -42,18 +54,12 @@ MAX_UPLOAD_SIZE = 500 * 1024 * 1024  # 500 MB
 def _safe_path(base_dir: Path, filename: str) -> Path:
     """Validate `filename` and return its absolute path under `base_dir`.
 
-    Rejects path separators, parent references, and NUL bytes up front
+    Rejects path separators, the parent folder and NUL bytes up front
     (cheap check that matches existing test expectations), then verifies
     the resolved path is actually contained in base_dir (defense against
     symlink tricks and edge-case OS quirks).
     """
-    if (
-        not filename
-        or ".." in filename
-        or "/" in filename
-        or "\\" in filename
-        or "\x00" in filename
-    ):
+    if filename in ("", ".", "..") or "/" in filename or "\\" in filename or "\x00" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
 
     try:
@@ -146,11 +152,17 @@ def _probe_video_metadata(video_path: Path) -> Optional[dict]:
     try:
         result = subprocess.run(
             [
-                "ffprobe", "-v", "error",
-                "-select_streams", "v:0",
-                "-show_entries", "stream=width,height",
-                "-show_entries", "format=duration",
-                "-of", "json",
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "json",
                 str(video_path),
             ],
             capture_output=True,
@@ -192,15 +204,25 @@ def _generate_video_thumbnail(video_path: Path, thumbnail_path: Path) -> bool:
     """Generate a thumbnail from the first usable frame of a video."""
     commands = (
         [
-            "ffmpeg", "-y", "-i", str(video_path),
-            "-vf", "thumbnail,scale=320:-1",
-            "-frames:v", "1",
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(video_path),
+            "-vf",
+            "thumbnail,scale=320:-1",
+            "-frames:v",
+            "1",
             str(thumbnail_path),
         ],
         [
-            "ffmpeg", "-y", "-i", str(video_path),
-            "-vf", "scale=320:-1",
-            "-frames:v", "1",
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(video_path),
+            "-vf",
+            "scale=320:-1",
+            "-frames:v",
+            "1",
             str(thumbnail_path),
         ],
     )
@@ -223,23 +245,9 @@ def _generate_video_thumbnail(video_path: Path, thumbnail_path: Path) -> bool:
 
 
 # Request/Response models
-class ProcessRequest(BaseModel):
-    """Request to process a video."""
-    video_name: Optional[str] = Field(default=None, description="Server video filename")
-    prompt: str = Field(default=DEFAULT_PROMPT, description="Generation prompt")
-    model: str = Field(default=DEFAULT_MODEL, description="Model to use")
-
-
-class GenerateRequest(BaseModel):
-    """Request to generate a video from text (MonarchRT)."""
-    prompt: str = Field(description="Text description of the video to generate")
-    model: str = Field(default="monarchrt-sf", description="MonarchRT model to use")
-    num_frames: int = Field(default=21, description="Number of frames to generate")
-    seed: int = Field(default=-1, description="Random seed (-1 for random)")
-
-
 class SettingsResponse(BaseModel):
     """API settings response."""
+
     models: dict
     default_model: str
     default_prompt: str
@@ -247,14 +255,31 @@ class SettingsResponse(BaseModel):
     default_preset: str
     width: int
     height: int
-    monarchrt_available: bool = False
+    mediums: dict
+
+
+def _runnable_model(model: str) -> None:
+    """Reject unknown models and ones this machine cannot load, with the reason."""
+    if model not in MODELS:
+        raise HTTPException(status_code=400, detail=f"Unknown model: {model}")
+    reason = unavailable_reason(model)
+    if reason:
+        raise HTTPException(status_code=503, detail=f"{MODELS[model].name} is not available: {reason}")
+
+
+@asynccontextmanager
+async def _preload_model(_app: FastAPI):
+    """Load the default model in the background so the UI is up immediately."""
+    loading = asyncio.create_task(asyncio.to_thread(get_pipeline))
+    yield
+    loading.cancel()
 
 
 class App:
     """Main application class."""
 
     def __init__(self):
-        self.app = FastAPI(title="StreamDiffusion Video-to-Video Demo")
+        self.app = FastAPI(title="draw-realtime", lifespan=_preload_model)
         self._setup_middleware()
         self._setup_routes()
         self._setup_static()
@@ -293,26 +318,54 @@ class App:
 
         @self.app.get("/api/settings")
         async def get_settings() -> SettingsResponse:
-            """Get application settings."""
-            pipeline = get_pipeline()
-            # Build presets dict with prompt and description
-            presets = {
-                key: {"prompt": preset.prompt, "description": preset.description}
-                for key, preset in PROMPT_PRESETS.items()
-            }
+            """Models, styles and defaults. Answers without waiting for a model to load."""
             return SettingsResponse(
-                models=pipeline.get_available_models(),
+                models=describe_models(),
                 default_model=DEFAULT_MODEL,
                 default_prompt=DEFAULT_PROMPT,
-                presets=presets,
+                presets={key: preset.model_dump() for key, preset in PROMPT_PRESETS.items()},
                 default_preset=DEFAULT_PRESET,
                 width=config.width,
                 height=config.height,
-                monarchrt_available=is_monarchrt_available(),
+                mediums={key: medium.name for key, medium in MEDIUMS.items()},
             )
 
+        @self.app.get("/api/status")
+        async def get_status():
+            """What the GPU is doing right now."""
+            pipeline = loaded_pipeline()
+            model = pipeline.get_current_model() if pipeline else None
+            busy = gpu_lock.holder is not None
+            if pipeline is None:
+                state = "loading"
+            elif model is None and not busy:
+                state = "error"
+            else:
+                state = "busy" if busy else "ready"
+            return JSONResponse(
+                {
+                    "state": state,
+                    "model": model,
+                    "detail": pipeline.load_error if pipeline else None,
+                }
+            )
+
+        @self.app.websocket("/ws/live")
+        async def live(websocket: WebSocket):
+            """Live canvas. See app/live_session.py for the protocol."""
+            # HTTP middleware does not see WebSocket handshakes, and browsers
+            # let any page open one, so apply the same Host and Origin rules.
+            host_header = websocket.headers.get("host", "")
+            origin = websocket.headers.get("origin")
+            if not _host_allowed(host_header) or (
+                origin is not None and not _origin_allowed(origin, host_header, _cors_origins())
+            ):
+                await websocket.close(code=1008)
+                return
+            await LiveSession(websocket).run()
+
         @self.app.get("/api/videos")
-        async def list_videos():
+        def list_videos():
             """List available server-side videos."""
             return JSONResponse({"videos": get_available_videos()})
 
@@ -325,16 +378,15 @@ class App:
             if not file.filename:
                 raise HTTPException(status_code=400, detail="No filename provided")
 
-            allowed_extensions = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
             ext = Path(file.filename).suffix.lower()
-            if ext not in allowed_extensions:
-                raise HTTPException(status_code=400, detail=f"Invalid file type. Allowed: {allowed_extensions}")
+            if ext not in VIDEO_EXTENSIONS:
+                allowed = ", ".join(e[1:] for e in VIDEO_EXTENSIONS)
+                raise HTTPException(status_code=400, detail=f"Not a video this app reads. Use {allowed}")
 
-            # Build target path with a UUID prefix so user-supplied filenames
-            # can never collide or escape the uploads dir.
-            upload_id = str(uuid.uuid4())[:8]
-            sanitized_name = Path(file.filename).name  # strip any path components
-            safe_filename = f"{upload_id}_{sanitized_name}"
+            expire_uploads(processor.uploads_dir, {job.input_path for job in processor.jobs.values()})
+
+            # The prefix keeps two uploads of the same name apart.
+            safe_filename = f"{str(uuid.uuid4())[:8]}_{slug(file.filename)}{ext}"
             upload_path = processor.uploads_dir / safe_filename
 
             # Stream to disk in chunks and bail as soon as we exceed the size
@@ -353,8 +405,7 @@ class App:
                                 raise HTTPException(
                                     status_code=413,
                                     detail=(
-                                        f"File too large. Maximum: "
-                                        f"{MAX_UPLOAD_SIZE // (1024 * 1024)} MB"
+                                        f"File too large. Maximum: {MAX_UPLOAD_SIZE // (1024 * 1024)} MB"
                                     ),
                                 )
                             buffer.write(chunk)
@@ -364,29 +415,24 @@ class App:
                 _remove_if_exists(upload_path)
                 raise
 
-            # Get video info
-            cap = cv2.VideoCapture(str(upload_path))
-            if not cap.isOpened():
+            try:
+                clip = probe_clip(str(upload_path))
+            except ValueError:
                 _remove_if_exists(upload_path)
                 raise HTTPException(status_code=400, detail="Could not read video file")
 
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            duration = frames / fps if fps > 0 else 0
-            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            cap.release()
-
-            return JSONResponse({
-                "filename": safe_filename,
-                "original_name": file.filename,
-                "path": str(upload_path),
-                "duration": round(duration, 1),
-                "fps": round(fps, 1),
-                "width": width,
-                "height": height,
-                "frames": frames,
-            })
+            return JSONResponse(
+                {
+                    "filename": safe_filename,
+                    "original_name": file.filename,
+                    "path": str(upload_path),
+                    "duration": round(clip.seconds, 1),
+                    "fps": round(clip.fps, 1),
+                    "width": clip.width,
+                    "height": clip.height,
+                    "frames": clip.frames,
+                }
+            )
 
         @self.app.post("/api/process")
         async def process_video(
@@ -395,28 +441,36 @@ class App:
             uploaded_file: str = Form(None),
             prompt: str = Form(DEFAULT_PROMPT),
             model: str = Form(DEFAULT_MODEL),
+            medium: Optional[str] = Form(None),
+            strength: Optional[float] = Form(None),
+            steps: Optional[int] = Form(None),
+            seed: Optional[int] = Form(None),
+            grain: Optional[float] = Form(None),
         ):
-            """Start processing a video."""
-            processor = get_processor()
-            pipeline = get_pipeline()
+            """Start rendering a clip.
 
+            `medium` works with every model. `strength`, `steps`, `seed` and `grain`
+            need one that can drive the live canvas. With none of them the clip goes
+            through the model's own video stream.
+            """
+            processor = get_processor()
+            _runnable_model(model)
             input_path = _resolve_input_video_path(
                 processor,
                 uploaded_file=uploaded_file,
                 video_name=video_name,
             )
-
-            # Create job
             try:
                 job = processor.create_job(
-                    input_path=input_path,
-                    prompt=prompt,
-                    model=model,
+                    input_path, prompt, model, medium, strength=strength, steps=steps, seed=seed, grain=grain
                 )
+            except ValidationError as e:
+                error = e.errors()[0]
+                raise HTTPException(status_code=422, detail=f"{error['loc'][0]}: {error['msg']}")
             except ValueError as e:
-                raise HTTPException(status_code=400, detail=str(e))
+                raise HTTPException(status_code=422, detail=str(e))
 
-            # Start processing in background
+            pipeline = await asyncio.to_thread(get_pipeline)
             background_tasks.add_task(processor.process_job, job.job_id, pipeline)
 
             return JSONResponse(job.to_dict())
@@ -435,24 +489,16 @@ class App:
             an input video. Only works with MonarchRT models.
             """
             processor = get_processor()
-            pipeline = get_pipeline()
-
-            # Validate model is MonarchRT
-            if model not in MODELS:
-                raise HTTPException(status_code=400, detail=f"Unknown model: {model}")
-
-            model_config = MODELS[model]
-            if model_config.pipeline_type != "monarchrt":
+            model_config = MODELS.get(model)
+            if model_config is not None and model_config.pipeline_type != "monarchrt":
                 raise HTTPException(
                     status_code=400,
                     detail=f"Model '{model}' is not a MonarchRT model. Use /api/process for video-to-video.",
                 )
 
-            if not is_monarchrt_available():
-                raise HTTPException(
-                    status_code=503,
-                    detail="MonarchRT is not installed. See MonarchRT/README.md for setup.",
-                )
+            _runnable_model(model)
+            if not 1 <= num_frames <= 321:
+                raise HTTPException(status_code=422, detail="num_frames must be between 1 and 321")
 
             # Create generation job (no input video)
             fps = 16.0 if model_config.monarchrt_mode == "causal" else 24.0
@@ -461,9 +507,10 @@ class App:
                 model=model,
                 num_frames=num_frames,
                 fps=fps,
+                seed=seed,
             )
 
-            # Start generation in background
+            pipeline = await asyncio.to_thread(get_pipeline)
             background_tasks.add_task(processor.process_generate_job, job.job_id, pipeline)
 
             return JSONResponse(job.to_dict())
@@ -522,11 +569,13 @@ class App:
 
         @self.app.delete("/api/job/{job_id}")
         async def delete_job(job_id: str):
-            """Delete a job and its output file."""
+            """Delete a job and its output file, stopping it if it is running."""
             processor = get_processor()
             job = processor.get_job(job_id)
             if not job:
                 raise HTTPException(status_code=404, detail="Job not found")
+
+            processor.delete_job(job_id)
 
             # Best-effort cleanup of files on disk. Missing files are fine.
             for path in (
@@ -535,8 +584,8 @@ class App:
                 str(processor.preview_dir / f"{job_id}_output.jpg"),
             ):
                 _remove_if_exists(path)
+            remove_note(Path(job.output_path))
 
-            processor.delete_job(job_id)
             return JSONResponse({"status": "deleted"})
 
         @self.app.get("/api/preview/{filename}")
@@ -562,7 +611,7 @@ class App:
             )
 
         @self.app.get("/api/outputs")
-        async def list_outputs():
+        def list_outputs():
             """List all output videos with metadata."""
             processor = get_processor()
             outputs_dir = processor.outputs_dir
@@ -589,16 +638,19 @@ class App:
                     else:
                         size_human = f"{size_bytes / 1024:.1f} KB"
 
-                    outputs.append({
-                        "filename": filepath.name,
-                        "size_bytes": size_bytes,
-                        "size_human": size_human,
-                        "duration": round(metadata["duration"], 2),
-                        "width": metadata["width"],
-                        "height": metadata["height"],
-                        "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
-                        "thumbnail": f"/api/output-thumbnail/{filepath.name}"
-                    })
+                    outputs.append(
+                        {
+                            "filename": filepath.name,
+                            "size_bytes": size_bytes,
+                            "size_human": size_human,
+                            "duration": round(metadata["duration"], 2),
+                            "width": metadata["width"],
+                            "height": metadata["height"],
+                            "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                            "thumbnail": f"/api/output-thumbnail/{filepath.name}",
+                            "made_with": read_note(filepath),
+                        }
+                    )
                 except Exception as e:
                     logger.warning(f"Error reading output file {filepath}: {e}")
                     continue
@@ -608,7 +660,7 @@ class App:
             return JSONResponse({"outputs": outputs})
 
         @self.app.get("/api/output-thumbnail/{filename}")
-        async def get_output_thumbnail(filename: str):
+        def get_output_thumbnail(filename: str):
             """Get or generate a thumbnail for an output video."""
             processor = get_processor()
             video_path = _safe_path(processor.outputs_dir, filename)
@@ -643,6 +695,7 @@ class App:
                 raise HTTPException(status_code=404, detail="Output not found")
 
             os.remove(video_path)
+            remove_note(video_path)
 
             thumbnails_dir = processor.outputs_dir.parent / "thumbnails"
             thumbnail_name = filename.rsplit(".", 1)[0] + ".jpg"
@@ -656,12 +709,9 @@ class App:
         @self.app.get("/api/multistyle/styles")
         async def get_multistyle_styles():
             """Get available multi-style painting styles."""
-            return JSONResponse({
-                "styles": [
-                    {"slug": slug, "description": desc}
-                    for slug, desc in MULTISTYLE_STYLES
-                ]
-            })
+            return JSONResponse(
+                {"styles": [{"slug": slug, "description": desc} for slug, desc in MULTISTYLE_STYLES]}
+            )
 
         @self.app.post("/api/multistyle/process")
         async def process_multistyle(
@@ -673,7 +723,6 @@ class App:
             """Start multi-style video processing with LLaVA + FLUX."""
             processor = get_processor()
             multistyle = get_multistyle_processor()
-            pipeline = get_pipeline()
 
             input_path = _resolve_input_video_path(
                 processor,
@@ -681,7 +730,7 @@ class App:
                 video_name=video_name,
             )
 
-            # Create job
+            _runnable_model("flux2-klein")
             try:
                 job = multistyle.create_job(input_path)
                 if custom_description:
@@ -689,7 +738,7 @@ class App:
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
 
-            # Start processing in background
+            pipeline = await asyncio.to_thread(get_pipeline)
             background_tasks.add_task(multistyle.process_job, job.job_id, pipeline)
 
             return JSONResponse(job.to_dict())
@@ -703,42 +752,48 @@ class App:
                 raise HTTPException(status_code=404, detail="Job not found")
             return JSONResponse(job.to_dict())
 
+        @self.app.delete("/api/multistyle/job/{job_id}")
+        async def stop_multistyle_job(job_id: str):
+            """Stop a multi-style job. Styles that are finished are kept."""
+            job = get_multistyle_processor().get_job(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Job not found")
+            job.cancel_requested = True
+            return JSONResponse({"status": "stopping"})
+
         @self.app.get("/api/multistyle/jobs")
         async def list_multistyle_jobs():
             """List all multi-style processing jobs."""
             multistyle = get_multistyle_processor()
             return JSONResponse({"jobs": multistyle.get_all_jobs()})
 
-        @self.app.get("/api/multistyle/output/{job_id}/{filename}")
-        async def get_multistyle_output(job_id: str, filename: str):
-            """Serve a multi-style output video."""
-            multistyle = get_multistyle_processor()
-            job_dir = _safe_path(multistyle.multistyle_dir, job_id)
-            output_path = _safe_path(job_dir, filename)
-            if not output_path.exists():
-                raise HTTPException(status_code=404, detail="Output not found")
-
-            return FileResponse(
-                path=str(output_path),
-                media_type="video/mp4",
-                filename=filename,
-            )
-
     def _setup_static(self):
         """Set up static file serving."""
         frontend_dir = os.path.join(os.path.dirname(__file__), "..", "frontend", "build")
 
         if os.path.exists(frontend_dir):
-            self.app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="static")
+            self.app.mount("/", _Frontend(directory=frontend_dir, html=True), name="static")
         else:
             # Fallback: serve a simple HTML page
             @self.app.get("/")
             async def index():
-                return JSONResponse({
-                    "message": "StreamDiffusion Video-to-Video Demo API",
-                    "docs": "/docs",
-                    "note": "Frontend not built. Run 'npm run build' in frontend directory."
-                })
+                return JSONResponse(
+                    {
+                        "message": "draw-realtime API",
+                        "docs": "/docs",
+                        "note": "Frontend not built. Run 'npm run build' in frontend directory.",
+                    }
+                )
+
+
+class _Frontend(StaticFiles):
+    """The built UI. File names under assets/ change with their content, the page's name does not."""
+
+    def file_response(self, full_path, *args, **kwargs):
+        response = super().file_response(full_path, *args, **kwargs)
+        hashed = Path(full_path).parent.name == "assets"
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if hashed else "no-cache"
+        return response
 
 
 # Create application instance
@@ -748,11 +803,6 @@ app = app_instance.app
 
 if __name__ == "__main__":
     import uvicorn
-
-    # Initialize pipeline on startup
-    logger.info("Initializing pipeline...")
-    get_pipeline()
-    logger.info("Pipeline ready!")
 
     uvicorn.run(
         "app.main:app",

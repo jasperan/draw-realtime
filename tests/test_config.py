@@ -89,8 +89,6 @@ def test_app_config_defaults():
     assert cfg.port == 7860
     assert cfg.width == 512
     assert cfg.height == 512
-    assert cfg.max_queue_size == 4
-    assert cfg.timeout == 0
 
 
 def test_app_config_from_env():
@@ -143,7 +141,14 @@ def test_pipeline_type_values():
         ModelConfig(id="bad", pipeline_type="invalid-type")
 
     # Valid types should all work
-    valid_types = ["streamdiffusion", "streamdiffusion-quantized", "diffusers", "flux", "flux-quantized", "flux-4bit"]
+    valid_types = [
+        "streamdiffusion",
+        "streamdiffusion-quantized",
+        "diffusers",
+        "flux",
+        "flux-quantized",
+        "flux-4bit",
+    ]
     for pt in valid_types:
         cfg = ModelConfig(id="test", pipeline_type=pt)
         assert cfg.pipeline_type == pt

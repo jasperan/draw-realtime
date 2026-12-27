@@ -54,12 +54,7 @@ def pack_ternary_weights(weight_ternary: torch.Tensor) -> Tuple[torch.Tensor, Tu
     codes = codes.reshape(-1, 4)
 
     # Pack: byte = v0 | (v1 << 2) | (v2 << 4) | (v3 << 6)
-    packed = (
-        codes[:, 0] |
-        (codes[:, 1] << 2) |
-        (codes[:, 2] << 4) |
-        (codes[:, 3] << 6)
-    )
+    packed = codes[:, 0] | (codes[:, 1] << 2) | (codes[:, 2] << 4) | (codes[:, 3] << 6)
 
     return packed, original_shape
 
@@ -137,12 +132,7 @@ def pack_for_triton(weight_ternary: torch.Tensor) -> Tuple[torch.Tensor, torch.T
     codes = codes.reshape(out_features, padded_in_features // 4, 4)
 
     # Pack 4 values per byte
-    packed = (
-        codes[:, :, 0] |
-        (codes[:, :, 1] << 2) |
-        (codes[:, :, 2] << 4) |
-        (codes[:, :, 3] << 6)
-    )
+    packed = codes[:, :, 0] | (codes[:, :, 1] << 2) | (codes[:, :, 2] << 4) | (codes[:, :, 3] << 6)
 
     return packed, (out_features, in_features)
 

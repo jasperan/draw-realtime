@@ -39,6 +39,7 @@ def is_monarchrt_available() -> bool:
 
     try:
         import torch
+
         if not torch.cuda.is_available():
             _monarchrt_available = False
             return False
@@ -49,6 +50,7 @@ def is_monarchrt_available() -> bool:
     # Check if MonarchRT is installed as a package
     try:
         import monarch_rt  # noqa: F401
+
         _monarchrt_available = True
         return True
     except ImportError:
@@ -67,6 +69,7 @@ def _ensure_monarchrt_on_path():
     """Add MonarchRT to sys.path if not already importable."""
     try:
         import monarch_rt  # noqa: F401
+
         return
     except ImportError:
         pass
@@ -129,6 +132,7 @@ class MonarchRTPipeline:
             if ckpt_path.is_dir():
                 # PyTorch distributed checkpoint
                 from torch.distributed.checkpoint import load as dist_load
+
                 dist_load(self.pipeline.state_dict(), checkpoint_id=str(ckpt_path))
             else:
                 state_dict = torch.load(str(ckpt_path), map_location=self.device)
@@ -149,6 +153,7 @@ class MonarchRTPipeline:
         except Exception as e:
             logger.error(f"Failed to load MonarchRT causal model: {e}")
             import traceback
+
             traceback.print_exc()
             return False
 
@@ -164,7 +169,6 @@ class MonarchRTPipeline:
             checkpoint_dir: Path to Wan model checkpoint directory
         """
         try:
-
             _ensure_monarchrt_on_path()
             from wan.text2video import WanT2V
             from wan.configs import WAN_CONFIGS
@@ -193,6 +197,7 @@ class MonarchRTPipeline:
         except Exception as e:
             logger.error(f"Failed to load MonarchRT bidirectional model: {e}")
             import traceback
+
             traceback.print_exc()
             return False
 
@@ -227,16 +232,26 @@ class MonarchRTPipeline:
             return None
 
         try:
-
             if self.mode == "bidirectional":
                 return self._generate_bidirectional(
-                    prompt, num_frames, width, height, seed,
-                    guidance_scale, num_inference_steps, negative_prompt,
+                    prompt,
+                    num_frames,
+                    width,
+                    height,
+                    seed,
+                    guidance_scale,
+                    num_inference_steps,
+                    negative_prompt,
                 )
             elif self.mode == "causal":
                 return self._generate_causal(
-                    prompt, num_frames, width, height, seed,
-                    guidance_scale, num_inference_steps,
+                    prompt,
+                    num_frames,
+                    width,
+                    height,
+                    seed,
+                    guidance_scale,
+                    num_inference_steps,
                 )
             else:
                 logger.error(f"Unknown pipeline mode: {self.mode}")
@@ -245,6 +260,7 @@ class MonarchRTPipeline:
         except Exception as e:
             logger.error(f"MonarchRT generation failed: {e}")
             import traceback
+
             traceback.print_exc()
             return None
 
@@ -302,8 +318,13 @@ class MonarchRTPipeline:
         latent_channels = 16  # Wan model latent channels
 
         noise = torch.randn(
-            1, num_frames, latent_channels, latent_h, latent_w,
-            device=self.device, dtype=torch.bfloat16,
+            1,
+            num_frames,
+            latent_channels,
+            latent_h,
+            latent_w,
+            device=self.device,
+            dtype=torch.bfloat16,
         )
 
         video_tensor = self.pipeline.inference(
@@ -366,6 +387,7 @@ class MonarchRTPipeline:
         gc.collect()
         try:
             import torch
+
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
         except ImportError:

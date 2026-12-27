@@ -1,769 +1,340 @@
 #!/usr/bin/env python3
-"""
-StreamDiffusion Video-to-Video CLI
+"""Render clips from the command line, with the same engines as the web UI.
 
-Transform videos with AI-powered diffusion from the command line.
-
-Usage:
-    python cli.py input.mp4 -s anime-ghibli
-    python cli.py input.mp4 --style cyberpunk-neon --model sd15-lcm
-    python cli.py input.mp4 -p "custom prompt here"
-    python cli.py --list-styles
-    python cli.py --list-videos
-    python cli.py --process-all -s oil-painting
-
-MonarchRT Text-to-Video Generation:
-    python cli.py generate "a cat playing in a garden"
-    python cli.py generate "ocean waves at sunset" -m monarchrt-wan --frames 81
-    python cli.py generate "robot dancing" -o output.mp4 --seed 42
-
-Multi-Style Mode (LLaVA + FLUX):
-    python cli.py multistyle input.mp4
-    python cli.py multistyle input.mp4 --description "a cat playing"
-    python cli.py multistyle input.mp4 --output-dir ./my-outputs
+python cli.py input.mp4 -p "a red fox in a meadow" --medium oil
+python cli.py input.mp4 -s anime-ghibli
+python cli.py generate "a cat playing in a garden"
+python cli.py multistyle input.mp4
+python cli.py --list-models
 """
 
 import argparse
 import os
 import shutil
-import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable
 
-import cv2
-import numpy as np
-from PIL import Image
+from pydantic import ValidationError
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeRemainingColumn
+from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn, TimeRemainingColumn
 from rich.table import Table
 
-# Add project to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app.config import MODELS, DEFAULT_MODEL, DEFAULT_PROMPT, PROMPT_PRESETS, DEFAULT_PRESET
+from app.availability import describe_models
+from app.config import DEFAULT_MODEL, DEFAULT_PRESET, MEDIUMS, MODELS, PROMPT_PRESETS
+from app.library import VIDEO_EXTENSIONS
 from app.video_source import get_available_videos, get_video_path
+
+COMMANDS = ("clip", "generate", "multistyle")
 
 console = Console()
 
 
-def get_pipeline():
-    """Lazy load pipeline to avoid import time."""
-    from app.pipeline import get_pipeline as _get_pipeline
-    return _get_pipeline()
+def fail(message: str) -> None:
+    console.print(f"[red]{message}[/red]", highlight=False)
+    sys.exit(1)
 
 
-def list_models():
-    """List available models."""
-    table = Table(title="Available Models")
-    table.add_column("Key", style="cyan")
-    table.add_column("Description", style="green")
-    table.add_column("Default", style="yellow")
-
-    for key, model in MODELS.items():
-        default = "✓" if key == DEFAULT_MODEL else ""
-        table.add_row(key, model.description, default)
-
+def list_models() -> None:
+    table = Table(box=None, show_header=False, padding=(0, 2, 1, 0))
+    table.add_column(no_wrap=True)
+    for key, model in describe_models().items():
+        name = f"{key} (default)" if key == DEFAULT_MODEL else key
+        missing = f"\n[yellow]{model['unavailable']}[/yellow]" if model["unavailable"] else ""
+        table.add_row(name, f"{model['name']}\n{model['description']}{missing}")
     console.print(table)
 
 
-def list_styles():
-    """List available style presets."""
-    table = Table(title="Available Style Presets")
-    table.add_column("Key", style="cyan")
-    table.add_column("Description", style="green")
-    table.add_column("Default", style="yellow")
-
+def list_styles() -> None:
+    table = Table("Medium", "Name", title="Mediums, for --medium with --prompt")
+    for key, medium in MEDIUMS.items():
+        table.add_row(key, medium.name)
+    console.print(table)
+    table = Table("Style", "Description", title="Prompt presets, for --style")
     for key, preset in PROMPT_PRESETS.items():
-        default = "✓" if key == DEFAULT_PRESET else ""
-        table.add_row(key, preset.description, default)
-
+        name = f"{key} (default)" if key == DEFAULT_PRESET else key
+        table.add_row(name, preset.description)
     console.print(table)
 
 
-def list_videos():
-    """List available server videos."""
+def list_videos() -> None:
     videos = get_available_videos()
-
     if not videos:
-        console.print("[yellow]No videos found in videos/ directory[/yellow]")
+        console.print("No videos in the videos folder")
         return
-
-    table = Table(title="Available Videos")
-    table.add_column("Name", style="cyan")
-    table.add_column("Duration", style="green", justify="right")
-    table.add_column("FPS", style="yellow", justify="right")
-
+    table = Table("Name", "Seconds", "Frames per second", title="Videos")
     for video in videos:
-        table.add_row(
-            video["name"],
-            f"{video['duration']}s",
-            str(video["fps"])
-        )
-
+        table.add_row(video["name"], str(video["duration"]), str(video["fps"]))
     console.print(table)
 
 
-def process_video(
-    input_path: str,
-    output_path: Optional[str] = None,
-    prompt: str = DEFAULT_PROMPT,
-    model: str = DEFAULT_MODEL,
-) -> bool:
-    """Process a single video."""
+def find_input(name: str) -> str:
+    """A path on disk, or the name of a file in the videos folder."""
+    path = name if os.path.isfile(name) else get_video_path(name)
+    if not path:
+        fail(f"Video not found: {name}")
+    return path
 
-    # Validate input
-    if not os.path.exists(input_path):
-        # Check if it's a server video name
-        server_path = get_video_path(input_path)
-        if server_path:
-            input_path = server_path
-        else:
-            console.print(f"[red]Error: Video not found: {input_path}[/red]")
-            return False
 
-    # Generate output path if not provided
-    if output_path is None:
-        input_name = Path(input_path).stem
-        output_path = f"outputs/{input_name}_processed.mp4"
+def require_gpu() -> None:
+    if not shutil.which("ffmpeg"):
+        fail("ffmpeg is not on your PATH")
+    import torch
 
-    # Ensure output directory exists
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    if not torch.cuda.is_available():
+        fail("No CUDA GPU found. Rendering needs an NVIDIA GPU")
 
-    # Open input video
-    cap = cv2.VideoCapture(input_path)
-    if not cap.isOpened():
-        console.print(f"[red]Error: Cannot open video: {input_path}[/red]")
-        return False
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    duration = total_frames / fps
+def run_with_progress(label: str, job, run: Callable[[], bool], percent: Callable[[], float]) -> bool:
+    """Run a job in a thread and show its progress. Ctrl+C stops it cleanly."""
+    outcome = [False]
+    done = threading.Event()
 
-    console.print("\n[bold cyan]Processing Video[/bold cyan]")
-    console.print(f"  Input:    {input_path}")
-    console.print(f"  Output:   {output_path}")
-    console.print(f"  Duration: {duration:.1f}s ({total_frames} frames @ {fps:.1f} fps)")
-    console.print(f"  Model:    {MODELS[model].description}")
-    console.print(f"  Prompt:   {prompt}\n")
-
-    # Load pipeline
-    with console.status("[bold green]Loading model...") as status:
-        pipeline = get_pipeline()
-
-        if model != pipeline.get_current_model():
-            status.update(f"[bold green]Switching to {model}...")
-            if not pipeline.load_model(model):
-                cap.release()
-                console.print(f"[red]Error: Failed to load model {model}[/red]")
-                return False
-
-        pipeline.update_prompt(prompt)
-
-    # Create output video writer (temp file first)
-    out_w, out_h = pipeline.get_output_resolution()
-    base, ext = os.path.splitext(output_path)
-    temp_path = f"{base}_temp.mp4"
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    out = cv2.VideoWriter(temp_path, fourcc, fps, (out_w, out_h))
-
-    start_time = time.time()
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(complete_style="green", finished_style="bright_green"),
-        TaskProgressColumn(),
-        TextColumn("•"),
-        TimeRemainingColumn(),
-        console=console,
-    ) as progress:
-        task = progress.add_task("Processing frames", total=total_frames)
-
-        frame_idx = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            # Convert BGR to RGB
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            pil_image = Image.fromarray(frame_rgb)
-
-            # Process through pipeline
-            output_image = pipeline.predict(pil_image)
-
-            if output_image is not None:
-                # Convert back to BGR for OpenCV
-                output_array = np.array(output_image)
-                output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
-                out.write(output_bgr)
-
-            frame_idx += 1
-            progress.update(task, advance=1)
-
-    cap.release()
-    out.release()
-
-    # Re-encode with ffmpeg for browser compatibility
-    console.print("\n[bold green]Encoding to H.264...[/bold green]")
-
-    result = subprocess.run([
-        'ffmpeg', '-y', '-i', temp_path,
-        '-c:v', 'libx264', '-preset', 'fast',
-        '-crf', '23', '-pix_fmt', 'yuv420p',
-        output_path
-    ], capture_output=True, text=True)
-
-    if result.returncode == 0:
-        os.remove(temp_path)
-    else:
-        # If ffmpeg fails, keep the temp file as output
-        console.print("[yellow]Warning: ffmpeg encoding failed, using raw output[/yellow]")
-        os.rename(temp_path, output_path)
-
-    elapsed = time.time() - start_time
-    fps_actual = total_frames / elapsed
-
-    console.print("\n[bold green]✓ Complete![/bold green]")
-    console.print(f"  Time:     {elapsed:.1f}s ({fps_actual:.1f} fps)")
-    console.print(f"  Output:   {output_path}")
-
-    # File size
-    size_mb = os.path.getsize(output_path) / (1024 * 1024)
-    console.print(f"  Size:     {size_mb:.1f} MB\n")
-
-    return True
-
-
-def process_all_videos(prompt: str = DEFAULT_PROMPT, model: str = DEFAULT_MODEL):
-    """Process all server videos."""
-    videos = get_available_videos()
-
-    if not videos:
-        console.print("[yellow]No videos found in videos/ directory[/yellow]")
-        return
-
-    console.print(f"\n[bold cyan]Processing {len(videos)} videos[/bold cyan]\n")
-
-    success = 0
-    for i, video in enumerate(videos, 1):
-        console.print(f"[bold]({i}/{len(videos)}) {video['name']}[/bold]")
-
-        input_path = get_video_path(video["name"])
-        if input_path and process_video(input_path, prompt=prompt, model=model):
-            success += 1
-
-    console.print(f"\n[bold green]Completed: {success}/{len(videos)} videos[/bold green]")
-
-
-def generate_video(
-    prompt: str,
-    output_path: Optional[str] = None,
-    model: str = "monarchrt-sf",
-    num_frames: int = 21,
-    seed: int = -1,
-) -> bool:
-    """Generate a video from text using MonarchRT."""
-    from app.monarchrt_pipeline import is_monarchrt_available
-
-    if not is_monarchrt_available():
-        console.print("[red]Error: MonarchRT is not installed.[/red]")
-        console.print("Install it with:")
-        console.print("  git clone https://github.com/Infini-AI-Lab/MonarchRT.git")
-        console.print("  cd MonarchRT && pip install -r requirements.txt")
-        console.print("  pip install flash-attn --no-build-isolation")
-        console.print("  python setup.py develop")
-        return False
-
-    if model not in MODELS:
-        console.print(f"[red]Error: Unknown model: {model}[/red]")
-        return False
-
-    model_config = MODELS[model]
-    if model_config.pipeline_type != "monarchrt":
-        console.print(f"[red]Error: Model '{model}' is not a MonarchRT model.[/red]")
-        console.print("Available MonarchRT models: monarchrt-sf, monarchrt-wan")
-        return False
-
-    # Generate output path if not provided
-    if output_path is None:
-        os.makedirs("outputs", exist_ok=True)
-        import uuid
-        gen_id = str(uuid.uuid4())[:8]
-        output_path = f"outputs/generated_{gen_id}.mp4"
-
-    out_w = model_config.width or 832
-    out_h = model_config.height or 480
-    fps = 16.0 if model_config.monarchrt_mode == "causal" else 24.0
-
-    console.print("\n[bold cyan]MonarchRT Video Generation[/bold cyan]")
-    console.print(f"  Model:    {model_config.description}")
-    console.print(f"  Prompt:   {prompt}")
-    console.print(f"  Frames:   {num_frames}")
-    console.print(f"  Size:     {out_w}x{out_h}")
-    console.print(f"  Output:   {output_path}\n")
-
-    # Load pipeline
-    with console.status("[bold green]Loading MonarchRT model...") as status:
-        pipeline = get_pipeline()
-        if model != pipeline.get_current_model():
-            status.update(f"[bold green]Switching to {model}...")
-            if not pipeline.load_model(model):
-                console.print("[red]Error: Failed to load MonarchRT model[/red]")
-                return False
-
-    start_time = time.time()
-
-    # Generate video
-    with console.status("[bold green]Generating video frames...") as status:
-        frames = pipeline.generate_video(
-            prompt=prompt,
-            num_frames=num_frames,
-            width=out_w,
-            height=out_h,
-            seed=seed,
-        )
-
-    if not frames:
-        console.print("[red]Error: Generation returned no frames[/red]")
-        return False
-
-    console.print(f"  Generated {len(frames)} frames")
-
-    # Write to video file
-    base, ext = os.path.splitext(output_path)
-    temp_path = f"{base}_temp.mp4"
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    out = cv2.VideoWriter(temp_path, fourcc, fps, (out_w, out_h))
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(complete_style="green", finished_style="bright_green"),
-        TaskProgressColumn(),
-        console=console,
-    ) as progress:
-        task = progress.add_task("Writing frames", total=len(frames))
-
-        for frame in frames:
-            output_array = np.array(frame)
-            output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
-            h, w = output_bgr.shape[:2]
-            if w != out_w or h != out_h:
-                output_bgr = cv2.resize(output_bgr, (out_w, out_h))
-            out.write(output_bgr)
-            progress.update(task, advance=1)
-
-    out.release()
-
-    # Re-encode with ffmpeg for browser compatibility
-    console.print("\n[bold green]Encoding to H.264...[/bold green]")
-
-    result = subprocess.run([
-        'ffmpeg', '-y', '-i', temp_path,
-        '-c:v', 'libx264', '-preset', 'fast',
-        '-crf', '23', '-pix_fmt', 'yuv420p',
-        output_path
-    ], capture_output=True, text=True)
-
-    if result.returncode == 0:
-        os.remove(temp_path)
-    else:
-        console.print("[yellow]Warning: ffmpeg encoding failed, using raw output[/yellow]")
-        os.rename(temp_path, output_path)
-
-    elapsed = time.time() - start_time
-    fps_actual = len(frames) / elapsed
-
-    console.print("\n[bold green]Complete![/bold green]")
-    console.print(f"  Time:     {elapsed:.1f}s ({fps_actual:.1f} fps)")
-    console.print(f"  Output:   {output_path}")
-
-    size_mb = os.path.getsize(output_path) / (1024 * 1024)
-    console.print(f"  Size:     {size_mb:.1f} MB\n")
-
-    return True
-
-
-def process_multistyle(
-    input_path: str,
-    output_dir: Optional[str] = None,
-    description: Optional[str] = None,
-) -> bool:
-    """Process a video with multi-style FLUX generation."""
-    from app.multistyle import get_multistyle_processor, STYLES, _FLUX_PIPELINE_TYPES
-
-    # Validate input
-    if not os.path.exists(input_path):
-        # Check if it's a server video name
-        server_path = get_video_path(input_path)
-        if server_path:
-            input_path = server_path
-        else:
-            console.print(f"[red]Error: Video not found: {input_path}[/red]")
-            return False
-
-    # Get video info
-    cap = cv2.VideoCapture(input_path)
-    if not cap.isOpened():
-        console.print(f"[red]Error: Cannot open video: {input_path}[/red]")
-        return False
-
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    duration = total_frames / fps
-    cap.release()
-
-    console.print("\n[bold cyan]Multi-Style FLUX Generation[/bold cyan]")
-    console.print(f"  Input:    {input_path}")
-    console.print(f"  Duration: {duration:.1f}s ({total_frames} frames @ {fps:.1f} fps)")
-    console.print(f"  Styles:   {', '.join(s[0] for s in STYLES)}\n")
-
-    # Get processor
-    processor = get_multistyle_processor()
-
-    # Create job
-    job = processor.create_job(input_path)
-
-    if output_dir:
-        job.output_dir = output_dir
-        os.makedirs(output_dir, exist_ok=True)
-
-    console.print(f"  Output:   {job.output_dir}\n")
-
-    start_time = time.time()
-
-    # Phase 1: LLaVA analysis (or use provided description)
-    if description:
-        console.print("[bold green]Using provided description...[/bold green]")
-        job.description = description
-    else:
-        with console.status("[bold green]Analyzing video with LLaVA..."):
-            job.description = processor.analyze_video_with_llava(input_path)
-
-    console.print(f"[bold]Description:[/bold] {job.description}\n")
-
-    # Phase 2: Generate each style with FLUX
-    console.print("[bold green]Loading FLUX model...[/bold green]")
-    pipeline = get_pipeline()
-    if pipeline.current_pipeline_type not in _FLUX_PIPELINE_TYPES:
-        if not pipeline.load_model("flux2-klein"):
-            console.print("[red]Error: Failed to load FLUX model[/red]")
-            return False
-
-    for i, (style_slug, style_desc) in enumerate(STYLES):
-        prompt = f"{job.description}, detailed, vibrant colors, {style_desc}"
-
-        console.print(f"\n[bold][{i + 1}/{len(STYLES)}] {style_slug}[/bold]")
-        console.print(f"  Prompt: {prompt[:80]}...")
-
-        pipeline.update_prompt(prompt)
-
-        # Process video for this style
-        input_name = Path(input_path).stem
-        output_filename = f"{input_name}_{style_slug}.mp4"
-        output_path = str(Path(job.output_dir) / output_filename)
-
-        # Open input video
-        cap = cv2.VideoCapture(input_path)
-        out_w, out_h = pipeline.get_output_resolution()
-        base_s, _ = os.path.splitext(output_path)
-        temp_path = f"{base_s}_temp.mp4"
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        out = cv2.VideoWriter(temp_path, fourcc, fps, (out_w, out_h))
-
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(complete_style="green", finished_style="bright_green"),
-            TaskProgressColumn(),
-            TextColumn("•"),
-            TimeRemainingColumn(),
-            console=console,
-        ) as progress:
-            task = progress.add_task(f"Processing {style_slug}", total=total_frames)
-
-            frame_idx = 0
-            while True:
-                ret, frame = cap.read()
-                if not ret:
-                    break
-
-                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                pil_image = Image.fromarray(frame_rgb)
-                output_image = pipeline.predict(pil_image)
-
-                if output_image is not None:
-                    output_array = np.array(output_image)
-                    output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
-                    out.write(output_bgr)
-
-                frame_idx += 1
-                progress.update(task, advance=1)
-
-        cap.release()
-        out.release()
-
-        # Re-encode with H.264
-        result = subprocess.run([
-            'ffmpeg', '-y', '-i', temp_path,
-            '-c:v', 'libx264', '-preset', 'fast',
-            '-crf', '23', '-pix_fmt', 'yuv420p',
-            output_path
-        ], capture_output=True, text=True)
-
-        if result.returncode == 0:
-            os.remove(temp_path)
-        else:
-            os.rename(temp_path, output_path)
-
-        job.completed_outputs.append(output_path)
-        size_mb = os.path.getsize(output_path) / (1024 * 1024)
-        console.print(f"  [green]✓[/green] {output_filename} ({size_mb:.1f} MB)")
-
-    # Phase 3: Create comparison grid
-    console.print("\n[bold green]Creating comparison grid...[/bold green]")
-    grid_path = processor.create_comparison_grid(job)
-
-    if grid_path:
-        job.grid_output = grid_path
-        size_mb = os.path.getsize(grid_path) / (1024 * 1024)
-        console.print(f"  [green]✓[/green] {os.path.basename(grid_path)} ({size_mb:.1f} MB)")
-
-    elapsed = time.time() - start_time
-
-    console.print("\n[bold green]✓ Multi-Style Complete![/bold green]")
-    console.print(f"  Time:     {elapsed:.1f}s")
-    console.print(f"  Outputs:  {len(job.completed_outputs)} style videos + 1 grid")
-    console.print(f"  Location: {job.output_dir}\n")
-
-    return True
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="StreamDiffusion Video-to-Video CLI",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  %(prog)s input.mp4 -s anime-ghibli              # Use anime style preset
-  %(prog)s input.mp4 -s oil-painting -m sd15-lcm  # Higher quality model
-  %(prog)s input.mp4 -p "custom prompt here"      # Custom prompt
-  %(prog)s --list-styles                          # Show all style presets
-  %(prog)s --list-videos
-  %(prog)s --list-models
-  %(prog)s --process-all -s fantasy               # Process all with fantasy style
-
-Multi-Style Mode (LLaVA + FLUX):
-  %(prog)s multistyle input.mp4                   # Analyze with LLaVA, generate 5 styles
-  %(prog)s multistyle input.mp4 -d "a cat playing" # Skip LLaVA, use description
-  %(prog)s multistyle input.mp4 -o ./my-outputs   # Custom output directory
-        """
-    )
-
-    # Create subparsers for commands
-    subparsers = parser.add_subparsers(dest="command", help="Commands")
-
-    # Generate subcommand (MonarchRT text-to-video)
-    generate_parser = subparsers.add_parser(
-        "generate",
-        help="Generate video from text using MonarchRT",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-MonarchRT models:
-  monarchrt-sf    Self-Forcing (real-time 16fps, autoregressive)
-  monarchrt-wan   Wan2.1 (high quality, bidirectional)
-
-Examples:
-  %(prog)s "a cat playing in a garden"
-  %(prog)s "ocean waves at sunset" -m monarchrt-wan --frames 81
-  %(prog)s "robot dancing" -o output.mp4 --seed 42
-        """
-    )
-    generate_parser.add_argument(
-        "prompt",
-        help="Text description of the video to generate"
-    )
-    generate_parser.add_argument(
-        "-o", "--output",
-        help="Output video file path (default: outputs/generated_<id>.mp4)"
-    )
-    generate_parser.add_argument(
-        "-m", "--model",
-        choices=["monarchrt-sf", "monarchrt-wan"],
-        default="monarchrt-sf",
-        help="MonarchRT model to use (default: monarchrt-sf)"
-    )
-    generate_parser.add_argument(
-        "--frames",
-        type=int,
-        default=21,
-        help="Number of frames to generate (default: 21)"
-    )
-    generate_parser.add_argument(
-        "--seed",
-        type=int,
-        default=-1,
-        help="Random seed (-1 for random)"
-    )
-
-    # Multistyle subcommand
-    multistyle_parser = subparsers.add_parser(
-        "multistyle",
-        help="Generate 5 artistic styles with LLaVA + FLUX",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Styles generated:
-  - Oil painting (rich textures, classic feel)
-  - Watercolor (soft, flowing, dreamlike)
-  - Impressionist (Monet-style brushstrokes)
-  - Pop art (bold colors, Warhol-esque)
-  - Ukiyo-e (Japanese woodblock print)
-
-Outputs 5 individual videos + 1 comparison grid video.
-        """
-    )
-    multistyle_parser.add_argument(
-        "input",
-        help="Input video file path or server video name"
-    )
-    multistyle_parser.add_argument(
-        "-o", "--output-dir",
-        help="Output directory (default: outputs/multistyle/<job-id>)"
-    )
-    multistyle_parser.add_argument(
-        "-d", "--description",
-        help="Skip LLaVA analysis and use this description instead"
-    )
-
-    # Main parser arguments (for non-subcommand usage)
-    parser.add_argument(
-        "input",
-        nargs="?",
-        help="Input video file path or server video name"
-    )
-    parser.add_argument(
-        "-o", "--output",
-        help="Output video file path (default: outputs/<input>_processed.mp4)"
-    )
-    parser.add_argument(
-        "-p", "--prompt",
-        default=None,
-        help="Custom style prompt (overrides --style)"
-    )
-    parser.add_argument(
-        "-s", "--style",
-        choices=list(PROMPT_PRESETS.keys()),
-        default=DEFAULT_PRESET,
-        help=f"Style preset (default: {DEFAULT_PRESET})"
-    )
-    parser.add_argument(
-        "-m", "--model",
-        choices=list(MODELS.keys()),
-        default=DEFAULT_MODEL,
-        help=f"Model to use (default: {DEFAULT_MODEL})"
-    )
-    parser.add_argument(
-        "--list-videos",
-        action="store_true",
-        help="List available server videos"
-    )
-    parser.add_argument(
-        "--list-models",
-        action="store_true",
-        help="List available models"
-    )
-    parser.add_argument(
-        "--list-styles",
-        action="store_true",
-        help="List available style presets"
-    )
-    parser.add_argument(
-        "--process-all",
-        action="store_true",
-        help="Process all server videos"
-    )
-
-    args = parser.parse_args()
-
-    # Handle info commands first (no GPU/ffmpeg needed)
-    if hasattr(args, 'list_videos') and args.list_videos:
-        list_videos()
-        return
-    if hasattr(args, 'list_models') and args.list_models:
-        list_models()
-        return
-    if hasattr(args, 'list_styles') and args.list_styles:
-        list_styles()
-        return
-
-    # Pre-flight checks for processing commands
-    needs_processing = (
-        args.command == "multistyle"
-        or getattr(args, 'process_all', False)
-        or getattr(args, 'input', None)
-    )
-
-    if needs_processing:
-        # Check ffmpeg
-        if not shutil.which('ffmpeg'):
-            console.print("[red]Error: ffmpeg not found. Install ffmpeg and ensure it's on your PATH.[/red]")
-            sys.exit(1)
-
-        # Check CUDA
+    def work() -> None:
         try:
-            import torch
-            if not torch.cuda.is_available():
-                console.print("[red]Error: No CUDA GPU detected. This tool requires an NVIDIA GPU with CUDA support.[/red]")
-                sys.exit(1)
-        except ImportError:
-            console.print("[red]Error: PyTorch not installed. Run: pip install torch[/red]")
-            sys.exit(1)
+            outcome[0] = run()
+        finally:
+            done.set()
 
-    # Handle generate subcommand (MonarchRT)
-    if args.command == "generate":
-        success = generate_video(
-            prompt=args.prompt,
-            output_path=args.output,
-            model=args.model,
-            num_frames=args.frames,
+    columns = (TextColumn("{task.description}"), BarColumn(), TaskProgressColumn(), TimeRemainingColumn())
+    with Progress(*columns, console=console) as progress:
+        task = progress.add_task(label, total=100)
+        threading.Thread(target=work, daemon=True).start()
+        try:
+            # Not Thread.join(): interrupted by Ctrl+C, Python 3.12 takes the thread
+            # for finished and would exit while it still renders.
+            while not done.wait(0.2):
+                progress.update(task, completed=percent())
+            progress.update(task, completed=percent())
+        except KeyboardInterrupt:
+            job.cancel_requested = True
+            progress.update(task, description="Stopping when the model returns")
+            done.wait()
+            raise
+    if not outcome[0]:
+        console.print(f"[red]{job.error or 'Stopped'}[/red]")
+    return outcome[0]
+
+
+def report(path: str, frames: int, seconds: float) -> None:
+    size = os.path.getsize(path) / (1024 * 1024)
+    console.print(f"{path}  {frames} frames in {seconds:.1f} s ({frames / seconds:.1f} fps), {size:.1f} MB")
+
+
+def render_clip(source: str, args: argparse.Namespace) -> bool:
+    from app.pipeline import get_pipeline
+    from app.video_processor import get_processor
+
+    processor = get_processor()
+    try:
+        job = processor.create_job(
+            source,
+            args.prompt or PROMPT_PRESETS[args.style].prompt,
+            args.model,
+            args.medium,
+            strength=args.strength,
+            steps=args.steps,
             seed=args.seed,
+            grain=args.grain,
         )
-        sys.exit(0 if success else 1)
-
-    # Handle multistyle subcommand
-    if args.command == "multistyle":
-        success = process_multistyle(
-            input_path=args.input,
-            output_dir=args.output_dir,
-            description=args.description,
-        )
-        sys.exit(0 if success else 1)
-
-    # Determine prompt: custom prompt takes priority, otherwise use style preset
-    if args.prompt:
-        prompt = args.prompt
+    except ValidationError as e:
+        fail(f"{e.errors()[0]['loc'][0]}: {e.errors()[0]['msg']}")
+    if args.output:
+        job.output_path = args.output
     else:
-        prompt = PROMPT_PRESETS[args.style].prompt
+        look = args.medium or (args.model if args.prompt else args.style)
+        job.output_path = str(processor.outputs_dir / f"{Path(source).stem}_{look}.mp4")
+    Path(job.output_path).parent.mkdir(parents=True, exist_ok=True)
 
-    # Handle processing commands
+    with console.status(f"Loading {MODELS[args.model].name}"):
+        pipeline = get_pipeline(args.model)
+    started = time.monotonic()
+    if not run_with_progress(
+        Path(source).name, job, lambda: processor.run_job(job, pipeline), lambda: job.progress
+    ):
+        return False
+    report(job.output_path, job.current_frame, time.monotonic() - started)
+    return True
+
+
+def clip_command(args: argparse.Namespace) -> bool:
+    if args.list_models or args.list_styles or args.list_videos:
+        for wanted, show in (
+            (args.list_models, list_models),
+            (args.list_styles, list_styles),
+            (args.list_videos, list_videos),
+        ):
+            if wanted:
+                show()
+        return True
+
     if args.process_all:
-        process_all_videos(prompt=prompt, model=args.model)
-        return
+        sources = [get_video_path(video["name"]) for video in get_available_videos()]
+        if not sources:
+            fail("No videos in the videos folder")
+    elif args.input:
+        sources = [find_input(args.input)]
+    else:
+        fail("Name a video to render. See --help")
+    if args.output and len(sources) > 1:
+        fail("--output names one file, so it cannot be used with --process-all")
+    if (args.medium or args.strength is not None) and not args.prompt:
+        fail('Say what the clip shows with --prompt, for example --prompt "a dog in a meadow"')
 
-    if args.input:
-        success = process_video(
-            input_path=args.input,
-            output_path=args.output,
-            prompt=prompt,
-            model=args.model,
-        )
-        sys.exit(0 if success else 1)
+    require_gpu()
+    return all([render_clip(source, args) for source in sources])
 
-    # No input provided
-    parser.print_help()
+
+def generate_command(args: argparse.Namespace) -> bool:
+    reason = describe_models()[args.model]["unavailable"]
+    if reason:
+        fail(f"{MODELS[args.model].name} is not available: {reason}")
+    require_gpu()
+    from app.pipeline import get_pipeline
+    from app.video_processor import get_processor
+
+    processor = get_processor()
+    fps = 16.0 if MODELS[args.model].monarchrt_mode == "causal" else 24.0
+    job = processor.create_generate_job(args.prompt, args.model, args.frames, fps, args.seed)
+    if args.output:
+        job.output_path = args.output
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    with console.status(f"Loading {MODELS[args.model].name}"):
+        pipeline = get_pipeline(args.model)
+    started = time.monotonic()
+    if not run_with_progress(
+        "Generating", job, lambda: processor.run_generate_job(job, pipeline), lambda: job.progress
+    ):
+        return False
+    report(job.output_path, job.current_frame, time.monotonic() - started)
+    return True
+
+
+def multistyle_command(args: argparse.Namespace) -> bool:
+    source = find_input(args.input)
+    reason = describe_models()["flux2-klein"]["unavailable"]
+    if reason:
+        fail(f"Five styles needs FLUX.2 klein. {reason}")
+    require_gpu()
+    from app.multistyle import flux_model_that_fits, get_multistyle_processor
+    from app.pipeline import get_pipeline
+
+    processor = get_multistyle_processor()
+    job = processor.create_job(source)
+    if args.description:
+        job.description = args.description
+    else:
+        with console.status("Asking LLaVA what the clip shows"):
+            job.description = processor.analyze_video_with_llava(source)
+        console.print(job.description)
+    if args.output_dir:
+        job.output_dir = args.output_dir
+        Path(args.output_dir).mkdir(parents=True, exist_ok=True)
+    model = flux_model_that_fits()
+    with console.status(f"Loading {MODELS[model].name}"):
+        pipeline = get_pipeline(model)
+    if not run_with_progress(
+        "Five styles", job, lambda: processor.run_job(job, pipeline), lambda: job.overall_progress
+    ):
+        return False
+    for path in [*job.completed_outputs, job.grid_output]:
+        if path:
+            console.print(path)
+    return True
+
+
+def fraction(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 1")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Redraw clips with a diffusion model on your own GPU.",
+        epilog="`cli.py input.mp4 ...` is short for `cli.py clip input.mp4 ...`",
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="{clip,generate,multistyle}")
+
+    clip = commands.add_parser("clip", help="redraw a video, the default command")
+    clip.add_argument("input", nargs="?", help="video file, or a name from the videos folder")
+    clip.add_argument("-o", "--output", help="output file (default: outputs/<input>_<medium or style>.mp4)")
+    clip.add_argument("-p", "--prompt", help="what the clip shows")
+    clip.add_argument(
+        "-m",
+        "--model",
+        choices=MODELS,
+        default=DEFAULT_MODEL,
+        metavar="MODEL",
+        help=f"see --list-models (default: {DEFAULT_MODEL})",
+    )
+    look = clip.add_mutually_exclusive_group()
+    look.add_argument(
+        "--medium", choices=MEDIUMS, metavar="MEDIUM", help="redraw in a medium, see --list-styles"
+    )
+    look.add_argument(
+        "-s",
+        "--style",
+        choices=PROMPT_PRESETS,
+        default=DEFAULT_PRESET,
+        metavar="STYLE",
+        help=f"prompt preset, used without --prompt (default: {DEFAULT_PRESET})",
+    )
+    clip.add_argument(
+        "--strength", type=fraction, metavar="0-1", help="0 keeps the clip, 1 ignores it (default: 0.45)"
+    )
+    clip.add_argument("--steps", type=int, choices=range(1, 5), help="denoising passes (default: 2)")
+    clip.add_argument(
+        "--grain", type=fraction, metavar="0-1", help="texture added to the input (default: 0.35)"
+    )
+    clip.add_argument("--seed", type=int, help="another number, another picture (default: 2)")
+    clip.add_argument("--process-all", action="store_true", help="render every file in the videos folder")
+    clip.add_argument("--list-models", action="store_true")
+    clip.add_argument("--list-styles", action="store_true")
+    clip.add_argument("--list-videos", action="store_true")
+    clip.set_defaults(run=clip_command)
+
+    generate = commands.add_parser("generate", help="make a video from text with MonarchRT")
+    generate.add_argument("prompt")
+    generate.add_argument("-o", "--output", help="output file (default: outputs/generated_<id>_output.mp4)")
+    generate.add_argument("-m", "--model", choices=("monarchrt-sf", "monarchrt-wan"), default="monarchrt-sf")
+    generate.add_argument("--frames", type=int, default=21)
+    generate.add_argument("--seed", type=int, default=-1, help="-1 picks one at random")
+    generate.set_defaults(run=generate_command)
+
+    multistyle = commands.add_parser("multistyle", help="paint one clip in five styles with FLUX.2 klein")
+    multistyle.add_argument("input", help="video file, or a name from the videos folder")
+    multistyle.add_argument("-o", "--output-dir", help="default: outputs")
+    multistyle.add_argument("-d", "--description", help="what the clip shows, instead of asking LLaVA")
+    multistyle.set_defaults(run=multistyle_command)
+    return parser
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    # `cli.py input.mp4` predates the clip command and stays the short form.
+    if argv and argv[0] not in COMMANDS and argv[0] not in ("-h", "--help"):
+        argv = ["clip", *argv]
+    parser = build_parser()
+    args = parser.parse_args(argv or ["--help"])
+    if args.command == "clip" and args.input and Path(args.input).suffix.lower() not in VIDEO_EXTENSIONS:
+        parser.error(f"{args.input} is not a video. Use one of {', '.join(sorted(VIDEO_EXTENSIONS))}")
+    return args
+
+
+def main() -> None:
+    args = parse_args(sys.argv[1:])
+    try:
+        sys.exit(0 if args.run(args) else 1)
+    except ValueError as e:  # A file that is not really a video
+        fail(str(e))
+    except KeyboardInterrupt:
+        console.print("Stopped")
+        sys.exit(130)
 
 
 if __name__ == "__main__":

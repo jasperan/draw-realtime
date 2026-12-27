@@ -3,6 +3,7 @@
 from unittest.mock import patch, MagicMock
 
 import numpy as np
+import pytest
 import torch
 from PIL import Image
 
@@ -13,9 +14,11 @@ from PIL import Image
 # Helper to create Pipeline instance without loading a real model
 # ---------------------------------------------------------------------------
 
+
 def _make_bare_pipeline():
     """Create a Pipeline instance with __init__ skipped."""
     from app.pipeline import Pipeline
+
     p = Pipeline.__new__(Pipeline)
     p.device = "cpu"
     p.dtype = torch.float16
@@ -27,12 +30,15 @@ def _make_bare_pipeline():
     p.monarchrt_pipe = None
     p.current_prompt = "test prompt"
     p.current_negative_prompt = "bad"
+    p.load_error = None
+    p._flux_prompt = None
     return p
 
 
 # ---------------------------------------------------------------------------
 # Pipeline class tests (mocked model loading)
 # ---------------------------------------------------------------------------
+
 
 class TestPipelineModelSwitching:
     """Test model loading/switching logic without real models."""
@@ -100,17 +106,11 @@ class TestPipelineUpdatePrompt:
 class TestPipelinePredict:
     """Test predict logic with mocked pipelines."""
 
-    def test_predict_returns_none_no_pipeline(self):
+    def test_predict_without_a_model_says_why(self):
         p = _make_bare_pipeline()
-        img = Image.fromarray(np.zeros((64, 64, 3), dtype=np.uint8))
-        result = p.predict(img)
-        assert result is None
-
-    def test_predict_accepts_numpy_array(self):
-        p = _make_bare_pipeline()
-        arr = np.zeros((64, 64, 3), dtype=np.uint8)
-        result = p.predict(arr)
-        assert result is None  # no pipeline loaded, but shouldn't error
+        p.load_error = "No weights"
+        with pytest.raises(RuntimeError, match="No weights"):
+            p.predict(Image.new("RGB", (64, 64)))
 
     def test_predict_with_diffusers_pipe(self):
         p = _make_bare_pipeline()
@@ -126,18 +126,28 @@ class TestPipelinePredict:
         result = p.predict(img)
         assert result is output_img
 
-    def test_predict_error_returns_none(self):
+    def test_predict_passes_model_errors_on(self):
+        """Swallowed errors once turned into videos with frames missing."""
         p = _make_bare_pipeline()
-        p.current_pipeline_type = "diffusers"
         p.current_model_key = "hyper-sdxl"
+        p.diffusers_pipe = MagicMock(side_effect=RuntimeError("GPU OOM"))
+        with pytest.raises(RuntimeError, match="GPU OOM"):
+            p.predict(Image.new("RGB", (64, 64)))
 
-        mock_pipe = MagicMock()
-        mock_pipe.side_effect = RuntimeError("GPU OOM")
-        p.diffusers_pipe = mock_pipe
+    def test_flux_reads_each_prompt_once(self):
+        p = _make_bare_pipeline()
+        p.current_model_key = "flux2-klein"
+        p.flux_pipe = MagicMock()
+        p.flux_pipe.encode_prompt.return_value = ("embeds", None)
+        frame = Image.new("RGB", (64, 64))
 
-        img = Image.fromarray(np.zeros((64, 64, 3), dtype=np.uint8))
-        result = p.predict(img)
-        assert result is None
+        p.current_prompt = "a dog"
+        p.predict(frame)
+        p.predict(frame)
+        assert p.flux_pipe.encode_prompt.call_count == 1
+        p.current_prompt = "a cat"
+        p.predict(frame)
+        assert p.flux_pipe.encode_prompt.call_count == 2
 
 
 class TestPipelineCleanup:

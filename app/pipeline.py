@@ -8,26 +8,45 @@ Supports:
 - MonarchRT models (real-time video generation via Monarch attention DiT)
 """
 
-import os
 import sys
 import gc
+import importlib.util
+import json
+import os
 import threading
+import traceback
+from contextlib import contextmanager
+from math import ceil
 from pathlib import Path
-from typing import Optional, Dict, Union, Any
+from typing import Optional, Dict, Any
 from PIL import Image
+
+# Loading 4-bit weights leaves holes in the memory that rendering cannot use
+# otherwise. Read by torch when it first touches the GPU.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import torch
-import numpy as np
+from safetensors.torch import load_file
 
 from app.startup_hygiene import install_warning_filters, normalize_hf_telemetry_env
 
 normalize_hf_telemetry_env()
 install_warning_filters()
 
-# Add StreamDiffusion to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "StreamDiffusion"))
+# The vendored StreamDiffusion: `streamdiffusion` lives in src/, the wrapper in utils/.
+_VENDOR_DIR = Path(__file__).resolve().parent.parent / "StreamDiffusion"
+sys.path[:0] = [str(_VENDOR_DIR), str(_VENDOR_DIR / "src")]
 
 from utils.wrapper import StreamDiffusionWrapper
-from app.config import MODELS, DEFAULT_MODEL, DEFAULT_PROMPT, DEFAULT_NEGATIVE_PROMPT, config
+from app.availability import describe_models, unavailable_reason
+from app.config import (
+    MODELS,
+    DEFAULT_MODEL,
+    DEFAULT_PROMPT,
+    DEFAULT_NEGATIVE_PROMPT,
+    config,
+)
+from app.live import LiveEngine, clip_grid
 
 # Quantization support
 from app.quantization import BitLinear, TernaryLinear
@@ -39,16 +58,50 @@ from app.quantization.utils import (
 )
 
 
-# Serializes GPU access so concurrent jobs can't clobber each other mid-load.
-# It's a threading.Lock (not asyncio.Lock) because worker bodies run inside
-# asyncio.to_thread(...) — a thread lock is loop-agnostic and survives the
-# fresh-event-loop-per-test pattern used by pytest-asyncio.
-_pipeline_lock = threading.Lock()
+class GpuBusy(Exception):
+    """Somebody else holds the model. `holder` says who."""
+
+    def __init__(self, holder: str | None):
+        super().__init__(holder)
+        self.holder = holder
 
 
-def pipeline_lock() -> threading.Lock:
-    """Return the shared lock that serializes access to the Pipeline singleton."""
-    return _pipeline_lock
+class GpuLock:
+    """Serialises everything that loads or runs a model, and knows who has it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.holder: str | None = None
+
+    @contextmanager
+    def hold(self, holder: str, timeout: float = -1):
+        if not self._lock.acquire(timeout=timeout):
+            raise GpuBusy(self.holder)
+        self.holder = holder
+        try:
+            yield
+        finally:
+            self.holder = None
+            self._lock.release()
+
+
+# One model is loaded at a time, and a job must not have it swapped mid-clip.
+gpu_lock = GpuLock()
+
+
+# Noise-schedule indices of the two StreamDiffusion denoising steps.
+_T_INDEX_LIST = [35, 45]
+_FRAME_SEED = 2
+_SDXL_STRENGTH = 0.5
+
+
+def _acceleration() -> str:
+    """The configured backend, or the best one whose package is installed."""
+    if config.acceleration == "tensorrt" and importlib.util.find_spec("tensorrt"):
+        return "tensorrt"
+    if config.acceleration != "none" and importlib.util.find_spec("xformers"):
+        return "xformers"
+    return "none"  # PyTorch's own scaled_dot_product_attention
 
 
 class Pipeline:
@@ -80,6 +133,9 @@ class Pipeline:
         self.diffusers_pipe: Optional[Any] = None  # For Diffusers AutoPipeline
         self.flux_pipe: Optional[Any] = None  # For FLUX.2 Klein pipeline
         self.monarchrt_pipe: Optional[Any] = None  # For MonarchRT pipeline
+        self._flux_prompt: Optional[tuple[str, torch.Tensor]] = None
+        self.live_engine: Optional[LiveEngine] = None  # Set while a live-capable model is loaded
+        self.load_error: Optional[str] = None  # Why the last load_model() failed
         self.current_prompt = DEFAULT_PROMPT
         self.current_negative_prompt = DEFAULT_NEGATIVE_PROMPT
 
@@ -101,22 +157,44 @@ class Pipeline:
                 print(f"Model {model_key} already loaded")
                 return True
 
+        self.load_error = unavailable_reason(model_key)
+        if self.load_error:
+            print(f"Cannot load {model_key}: {self.load_error}")
+            return False
+
         self._cleanup()
-        print(f"Loading model: {model_config.description}")
+        print(f"Loading {model_config.name}")
 
         loaders = {
-            "monarchrt": self._load_monarchrt_model,
+            "streamdiffusion": self._load_streamdiffusion_model,
+            "streamdiffusion-quantized": self._load_quantized_model,
+            "diffusers": self._load_diffusers_model,
             "flux": self._load_flux_model,
             "flux-quantized": self._load_flux_quantized_model,
             "flux-4bit": self._load_flux_4bit_model,
-            "diffusers": self._load_diffusers_model,
-            "streamdiffusion-quantized": self._load_quantized_model,
+            "monarchrt": self._load_monarchrt_model,
         }
-        loader = loaders.get(model_config.pipeline_type, self._load_streamdiffusion_model)
-        return loader(model_key, model_config)
+        try:
+            loaders[model_config.pipeline_type](model_config)
+        # The vendored StreamDiffusion wrapper calls exit() when a download fails.
+        except (Exception, SystemExit) as e:
+            traceback.print_exc()
+            reason = str(e) if isinstance(e, Exception) else ""
+            self.load_error = reason.splitlines()[0] if reason else "The weights could not be loaded"
+            self._cleanup()
+            return False
+
+        self.current_model_key = model_key
+        self.current_pipeline_type = model_config.pipeline_type
+        print(f"{model_config.name} loaded")
+        return True
 
     def _cleanup(self):
         """Clean up any loaded models and free GPU memory."""
+        self.current_model_key = None
+        self.current_pipeline_type = None
+        self.live_engine = None
+        self._flux_prompt = None
         disposers = {
             "stream": self._dispose_stream,
             "diffusers_pipe": self._dispose_diffusers_like,
@@ -155,52 +233,25 @@ class Pipeline:
     def _dispose_monarchrt(pipe):
         pipe.cleanup()
 
-    def _load_monarchrt_model(self, model_key: str, model_config) -> bool:
-        """Load a MonarchRT model for real-time video generation."""
-        try:
-            from app.monarchrt_pipeline import MonarchRTPipeline, is_monarchrt_available
+    def _load_monarchrt_model(self, model_config) -> None:
+        """Load a MonarchRT text-to-video model."""
+        from app.monarchrt_pipeline import MonarchRTPipeline
 
-            if not is_monarchrt_available():
-                print("MonarchRT is not installed. See MonarchRT/README.md for installation.")
-                return False
-
-            self.monarchrt_pipe = MonarchRTPipeline(device=self.device)
-
-            # Resolve relative paths
-            project_root = Path(__file__).parent.parent
-
-            if model_config.monarchrt_mode == "causal":
-                config_path = str(project_root / model_config.monarchrt_config)
-                checkpoint_path = str(project_root / model_config.monarchrt_checkpoint)
-                success = self.monarchrt_pipe.load_causal_model(
-                    config_path=config_path,
-                    checkpoint_path=checkpoint_path,
-                )
-            elif model_config.monarchrt_mode == "bidirectional":
-                checkpoint_dir = str(project_root / model_config.monarchrt_checkpoint) if model_config.monarchrt_checkpoint else ""
-                success = self.monarchrt_pipe.load_bidirectional_model(
-                    model_name=model_config.monarchrt_model_name,
-                    checkpoint_dir=checkpoint_dir,
-                )
-            else:
-                print(f"Unknown MonarchRT mode: {model_config.monarchrt_mode}")
-                return False
-
-            if success:
-                self.current_model_key = model_key
-                self.current_pipeline_type = "monarchrt"
-                print(f"MonarchRT model {model_key} loaded successfully")
-            else:
-                self.monarchrt_pipe = None
-
-            return success
-
-        except Exception as e:
-            print(f"Failed to load MonarchRT model {model_key}: {e}")
-            import traceback
-            traceback.print_exc()
-            self.monarchrt_pipe = None
-            return False
+        root = Path(__file__).parent.parent
+        self.monarchrt_pipe = MonarchRTPipeline(device=self.device)
+        checkpoint = str(root / model_config.monarchrt_checkpoint)
+        if model_config.monarchrt_mode == "causal":
+            loaded = self.monarchrt_pipe.load_causal_model(
+                config_path=str(root / model_config.monarchrt_config),
+                checkpoint_path=checkpoint,
+            )
+        else:
+            loaded = self.monarchrt_pipe.load_bidirectional_model(
+                model_name=model_config.monarchrt_model_name,
+                checkpoint_dir=checkpoint,
+            )
+        if not loaded:
+            raise RuntimeError("MonarchRT could not load its checkpoint, see the log above")
 
     def generate_video(
         self,
@@ -236,230 +287,108 @@ class Pipeline:
             negative_prompt=self.current_negative_prompt,
         )
 
-    def _load_diffusers_model(self, model_key: str, model_config) -> bool:
-        """Load a model using Diffusers AutoPipeline."""
-        try:
-            from diffusers import AutoPipelineForImage2Image
+    def _load_diffusers_model(self, model_config) -> None:
+        """Load SDXL with a one-step LoRA fused in."""
+        from diffusers import AutoPipelineForImage2Image, LCMScheduler
 
-            print(f"Loading Diffusers pipeline: {model_config.id}")
-
-            self.diffusers_pipe = AutoPipelineForImage2Image.from_pretrained(
-                model_config.id,
-                torch_dtype=self.dtype,
-                variant="fp16",
-            ).to(self.device)
-
-            # Load LoRA if specified (e.g., Hyper-SD)
-            if model_config.lora_id:
-                print(f"Loading LoRA: {model_config.lora_id}")
-                # For Hyper-SDXL, load the 1-step LoRA
-                self.diffusers_pipe.load_lora_weights(
-                    model_config.lora_id,
-                    weight_name="Hyper-SDXL-1step-lora.safetensors"
-                )
-                self.diffusers_pipe.fuse_lora()
-
-            # Optimize for speed
-            self.diffusers_pipe.set_progress_bar_config(disable=True)
-
-            self.current_model_key = model_key
-            self.current_pipeline_type = "diffusers"
-            print(f"Model {model_key} loaded successfully")
-            return True
-
-        except Exception as e:
-            print(f"Failed to load Diffusers model {model_key}: {e}")
-            import traceback
-            traceback.print_exc()
-            return False
-
-    def _load_flux_model(self, model_key: str, model_config) -> bool:
-        """Load a model using the FLUX.2 Klein pipeline."""
-        try:
-            from diffusers import Flux2KleinPipeline
-
-            print(f"Loading FLUX.2 Klein pipeline: {model_config.id}")
-
-            self.flux_pipe = Flux2KleinPipeline.from_pretrained(
-                model_config.id,
-                torch_dtype=torch.bfloat16,  # FLUX requires bfloat16
-            ).to(self.device)
-
-            self.flux_pipe.set_progress_bar_config(disable=True)
-
-            self.current_model_key = model_key
-            self.current_pipeline_type = "flux"
-            print(f"Model {model_key} loaded successfully")
-            return True
-
-        except Exception as e:
-            print(f"Failed to load FLUX model {model_key}: {e}")
-            import traceback
-            traceback.print_exc()
-            return False
-
-    def _load_flux_quantized_model(self, model_key: str, model_config) -> bool:
-        """Load a 1.58-bit quantized FLUX model.
-
-        This loads the base FLUX model, then replaces the transformer
-        weights with the quantized version.
-        """
-        try:
-            from diffusers import Flux2KleinPipeline
-            import json
-
-            # Determine quantized model path
-            quantized_path = Path(model_config.quantized_path)
-            if not quantized_path.is_absolute():
-                quantized_path = Path(__file__).parent.parent / quantized_path
-
-            if not quantized_path.exists():
-                print(f"Quantized model not found at: {quantized_path}")
-                print("Run 'python scripts/quantize_flux.py' first")
-                return False
-
-            print(f"Loading quantized FLUX model from: {quantized_path}")
-
-            # Load base FLUX pipeline
-            print("Loading base FLUX.2 Klein pipeline...")
-            self.flux_pipe = Flux2KleinPipeline.from_pretrained(
-                model_config.id,
-                torch_dtype=torch.bfloat16,
-            ).to(self.device)
-
-            # Load quantization config
-            config_path = quantized_path / "config.json"
-            with open(config_path) as f:
-                quant_config = json.load(f)
-
-            # Load quantized weights
-            weights_path = quantized_path / "transformer_quantized.safetensors"
-            if weights_path.exists():
-                from safetensors.torch import load_file
-                state_dict = load_file(str(weights_path))
-            else:
-                weights_path = quantized_path / "transformer_quantized.pt"
-                state_dict = torch.load(weights_path, map_location='cpu')
-
-            # Replace Linear layers with BitLinear for quantized layers
-            transformer = self.flux_pipe.transformer
-            quantized_layers = quant_config.get('layer_names', [])
-
-            print(f"Replacing {len(quantized_layers)} layers with BitLinear...")
-            for layer_name in quantized_layers:
-                # Get original module to extract dimensions
-                original = get_module(transformer, layer_name)
-                has_bias = original.bias is not None
-
-                # Create BitLinear replacement
-                bit_linear = BitLinear(
-                    in_features=original.in_features,
-                    out_features=original.out_features,
-                    bias=has_bias,
-                    device='cpu',  # Load to CPU first
-                    dtype=torch.bfloat16,
-                )
-
-                # Load quantized weights
-                prefix = layer_name
-                bit_linear.weight_ternary = state_dict[f"{prefix}.weight_ternary"]
-                bit_linear.weight_scale = state_dict[f"{prefix}.weight_scale"]
-                if has_bias and f"{prefix}.bias" in state_dict:
-                    bit_linear.bias = torch.nn.Parameter(state_dict[f"{prefix}.bias"])
-
-                # Move to device and replace
-                bit_linear = bit_linear.to(self.device)
-                replace_module(transformer, layer_name, bit_linear)
-
-            # Clear original state dict to free memory
-            del state_dict
-            gc.collect()
-            torch.cuda.empty_cache()
-
-            # Optionally convert BitLinear to TernaryLinear for faster inference
-            if model_config.use_ternary_linear:
-                print("Converting BitLinear → TernaryLinear (cached mode)...")
-                converted = self._convert_bitlinear_to_ternary(transformer)
-                print(f"Converted {converted} layers to TernaryLinear")
-
-            # Optionally apply torch.compile for additional speedup
-            if model_config.use_torch_compile:
-                print("Applying torch.compile (first inference will be slow)...")
-                self.flux_pipe.transformer = torch.compile(
-                    self.flux_pipe.transformer,
-                    mode="reduce-overhead"
-                )
-
-            self.flux_pipe.set_progress_bar_config(disable=True)
-
-            self.current_model_key = model_key
-            self.current_pipeline_type = "flux-quantized"
-            print(f"Quantized FLUX model {model_key} loaded successfully")
-            return True
-
-        except Exception as e:
-            print(f"Failed to load quantized FLUX model {model_key}: {e}")
-            import traceback
-            traceback.print_exc()
-            return False
-
-    def _load_flux_4bit_model(self, model_key: str, model_config) -> bool:
-        """Load FLUX model with 4-bit NF4 quantization using bitsandbytes.
-
-        This provides a good balance between speed, memory, and quality:
-        - 3.5x faster than original
-        - 45% less VRAM
-        - Quality nearly identical to original
-        """
-        try:
-            from transformers import BitsAndBytesConfig
-            from diffusers import Flux2KleinPipeline
-            from diffusers.models import Flux2Transformer2DModel
-
-            # Configure 4-bit quantization
-            bnb_config = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",  # Normal Float 4
-                bnb_4bit_compute_dtype=torch.bfloat16,
-                bnb_4bit_use_double_quant=True,  # Nested quantization
+        self.diffusers_pipe = AutoPipelineForImage2Image.from_pretrained(
+            model_config.id,
+            torch_dtype=self.dtype,
+            variant="fp16",
+        ).to(self.device)
+        if model_config.lora_id:
+            self.diffusers_pipe.load_lora_weights(
+                model_config.lora_id, weight_name="Hyper-SDXL-1step-lora.safetensors"
             )
+            self.diffusers_pipe.fuse_lora()
+            # The one-step LoRA was trained for this scheduler.
+            self.diffusers_pipe.scheduler = LCMScheduler.from_config(self.diffusers_pipe.scheduler.config)
+        self.diffusers_pipe.set_progress_bar_config(disable=True)
 
-            print("Loading transformer with 4-bit NF4 quantization...")
+    def _load_flux_model(self, model_config) -> None:
+        """Load FLUX.2 klein in full precision."""
+        from diffusers import Flux2KleinPipeline
 
-            # Load transformer with 4-bit quantization
-            transformer = Flux2Transformer2DModel.from_pretrained(
-                model_config.id,
-                subfolder="transformer",
-                quantization_config=bnb_config,
-                torch_dtype=torch.bfloat16,
-                device_map="cuda",
+        self.flux_pipe = Flux2KleinPipeline.from_pretrained(
+            model_config.id,
+            torch_dtype=torch.bfloat16,  # FLUX requires bfloat16
+        ).to(self.device)
+        self.flux_pipe.set_progress_bar_config(disable=True)
+
+    def _load_flux_quantized_model(self, model_config) -> None:
+        """Load FLUX.2 klein and swap in the ternary transformer layers."""
+        path = Path(__file__).parent.parent / model_config.quantized_path
+        quant_config = json.loads((path / "config.json").read_text())
+        weights = path / "transformer_quantized.safetensors"
+        if weights.exists():
+            state_dict = load_file(str(weights))
+        else:
+            state_dict = torch.load(path / "transformer_quantized.pt", map_location="cpu")
+
+        self._load_flux_model(model_config)
+        transformer = self.flux_pipe.transformer
+        for layer_name in quant_config.get("layer_names", []):
+            original = get_module(transformer, layer_name)
+            has_bias = original.bias is not None
+            bit_linear = BitLinear(
+                in_features=original.in_features,
+                out_features=original.out_features,
+                bias=has_bias,
+                device="cpu",
+                dtype=torch.bfloat16,
             )
+            bit_linear.weight_ternary = state_dict[f"{layer_name}.weight_ternary"]
+            bit_linear.weight_scale = state_dict[f"{layer_name}.weight_scale"]
+            if has_bias and f"{layer_name}.bias" in state_dict:
+                bit_linear.bias = torch.nn.Parameter(state_dict[f"{layer_name}.bias"])
+            replace_module(transformer, layer_name, bit_linear.to(self.device))
 
-            print("Loading rest of pipeline...")
+        if model_config.use_ternary_linear:
+            self._convert_bitlinear_to_ternary(transformer)
+        if model_config.use_torch_compile:
+            self.flux_pipe.transformer = torch.compile(transformer, mode="reduce-overhead")
 
-            # Load the rest of the pipeline
-            self.flux_pipe = Flux2KleinPipeline.from_pretrained(
-                model_config.id,
-                transformer=transformer,
-                torch_dtype=torch.bfloat16,
-            )
+    def _load_flux_4bit_model(self, model_config) -> None:
+        """Load FLUX.2 klein with its transformer and text encoder in 4-bit NF4."""
+        import diffusers
+        import transformers
 
-            # Move non-transformer components to GPU
-            self.flux_pipe.vae.to(self.device)
-            self.flux_pipe.text_encoder.to(self.device)
+        nf4 = dict(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+        )
+        transformer = diffusers.Flux2Transformer2DModel.from_pretrained(
+            model_config.id,
+            subfolder="transformer",
+            quantization_config=diffusers.BitsAndBytesConfig(**nf4),
+            torch_dtype=torch.bfloat16,
+        )
+        # Left in bfloat16 the text encoder alone would take 8 GB.
+        text_encoder = transformers.Qwen3ForCausalLM.from_pretrained(
+            model_config.id,
+            subfolder="text_encoder",
+            quantization_config=transformers.BitsAndBytesConfig(**nf4),
+            dtype=torch.bfloat16,
+            device_map={"": self.device},
+        )
+        self.flux_pipe = diffusers.Flux2KleinPipeline.from_pretrained(
+            model_config.id,
+            transformer=transformer,
+            text_encoder=text_encoder,
+            torch_dtype=torch.bfloat16,
+        )
+        self.flux_pipe.vae.to(self.device)
+        self.flux_pipe.set_progress_bar_config(disable=True)
+        # Quantizing shard by shard leaves gigabytes reserved that rendering can use.
+        torch.cuda.empty_cache()
 
-            self.flux_pipe.set_progress_bar_config(disable=True)
-
-            self.current_model_key = model_key
-            self.current_pipeline_type = "flux-4bit"
-            print(f"FLUX 4-bit model {model_key} loaded successfully")
-            return True
-
-        except Exception as e:
-            print(f"Failed to load FLUX 4-bit model {model_key}: {e}")
-            import traceback
-            traceback.print_exc()
-            return False
+    def _flux_embeds(self) -> torch.Tensor:
+        """The prompt through FLUX's 4B text encoder, once per prompt instead of per frame."""
+        if self._flux_prompt is None or self._flux_prompt[0] != self.current_prompt:
+            embeds, _ = self.flux_pipe.encode_prompt(self.current_prompt)
+            self._flux_prompt = (self.current_prompt, embeds)
+        return self._flux_prompt[1]
 
     def _convert_bitlinear_to_ternary(self, model: torch.nn.Module) -> int:
         """Convert all BitLinear layers to TernaryLinear for faster inference.
@@ -477,7 +406,7 @@ class Pipeline:
                 ternary = TernaryLinear.from_bitlinear(
                     module,
                     use_triton=False,  # Use cached cuBLAS mode
-                    cache_weights=True
+                    cache_weights=True,
                 )
                 replace_module(model, name, ternary)
                 converted += 1
@@ -498,7 +427,7 @@ class Pipeline:
         """
         kwargs: Dict[str, Any] = dict(
             model_id_or_path=model_id,
-            t_index_list=[35, 45],
+            t_index_list=_T_INDEX_LIST,
             frame_buffer_size=1,
             width=config.width,
             height=config.height,
@@ -528,86 +457,44 @@ class Pipeline:
             guidance_scale=1.2,
         )
 
-    def _load_streamdiffusion_model(self, model_key: str, model_config) -> bool:
-        """Load a model using StreamDiffusion wrapper, with xformers fallback."""
-        def _build(acceleration: str, engine_dir: Optional[str]):
+    def _load_streamdiffusion_model(self, model_config) -> None:
+        """Load a StreamDiffusion model, falling back when TensorRT cannot compile it."""
+
+        def build(backend: str) -> None:
             self.stream = self._build_streamdiffusion_wrapper(
-                model_config.id, model_config.use_lcm_lora, acceleration, engine_dir,
+                model_config.id,
+                model_config.use_lcm_lora,
+                backend,
+                config.engines_dir if backend == "tensorrt" else None,
             )
             self._prepare_stream()
 
-        try:
-            _build(config.acceleration, config.engines_dir)
-            self.current_model_key = model_key
-            self.current_pipeline_type = "streamdiffusion"
-            print(f"Model {model_key} loaded successfully")
-            return True
-        except Exception as e:
-            print(f"Failed to load model {model_key}: {e}")
-            if config.acceleration != "tensorrt":
-                return False
+        backend = _acceleration()
+        if backend == "tensorrt":
+            try:
+                # Engines are compiled for the two-step batch at one fixed size, so
+                # there is no live engine on this path.
+                build("tensorrt")
+                return
+            except Exception:
+                traceback.print_exc()
+                print("TensorRT failed, using xformers")
+                backend = "xformers"
+        build(backend)
+        self.live_engine = LiveEngine(self.stream.stream)
 
-        print("Falling back to xformers acceleration...")
-        try:
-            _build("xformers", None)
-            self.current_model_key = model_key
-            self.current_pipeline_type = "streamdiffusion"
-            print(f"Model {model_key} loaded with xformers fallback")
-            return True
-        except Exception as e2:
-            print(f"Fallback also failed: {e2}")
-            return False
-
-    def _load_quantized_model(self, model_key: str, model_config) -> bool:
-        """Load a 1.58-bit quantized StreamDiffusion model.
-
-        This loads the base model via StreamDiffusion, then replaces the U-Net
-        weights with the quantized version.
-        """
-        try:
-            # Get the base model key (e.g., "sd-turbo" from "sd-turbo-1.58bit")
-            base_model_key = model_config.base_model
-            base_config = MODELS.get(base_model_key)
-
-            if not base_config:
-                print(f"Base model {base_model_key} not found in MODELS config")
-                return False
-
-            # Determine quantized model path
-            quantized_path = Path(model_config.quantized_path)
-            if not quantized_path.is_absolute():
-                quantized_path = Path(__file__).parent.parent / quantized_path
-
-            if not quantized_path.exists():
-                print(f"Quantized model not found at: {quantized_path}")
-                print(f"Run 'python scripts/quantize_model.py --model {base_model_key}' first")
-                return False
-
-            print(f"Loading quantized model from: {quantized_path}")
-
-            # TensorRT can't compile custom quantized layers, so quantized
-            # models always run through xformers.
-            self.stream = self._build_streamdiffusion_wrapper(
-                base_config.id, base_config.use_lcm_lora, "xformers", engine_dir=None,
-            )
-
-            print("Loading quantized U-Net weights...")
-            unet = self.stream.stream.unet
-            load_quantized_model(unet, str(quantized_path), device=self.device)
-            print(f"Quantized U-Net size: {get_model_size_mb(unet):.2f} MB")
-
-            self._prepare_stream()
-
-            self.current_model_key = model_key
-            self.current_pipeline_type = "streamdiffusion-quantized"
-            print(f"Quantized model {model_key} loaded successfully")
-            return True
-
-        except Exception as e:
-            print(f"Failed to load quantized model {model_key}: {e}")
-            import traceback
-            traceback.print_exc()
-            return False
+    def _load_quantized_model(self, model_config) -> None:
+        """Load a StreamDiffusion model and swap in its ternary U-Net."""
+        base = MODELS[model_config.base_model]
+        # TensorRT cannot compile the custom layers.
+        self.stream = self._build_streamdiffusion_wrapper(
+            base.id, base.use_lcm_lora, "xformers", engine_dir=None
+        )
+        unet = self.stream.stream.unet
+        path = Path(__file__).parent.parent / model_config.quantized_path
+        load_quantized_model(unet, str(path), device=self.device)
+        print(f"Quantized U-Net size: {get_model_size_mb(unet):.2f} MB")
+        self._prepare_stream()
 
     def update_prompt(self, prompt: str, negative_prompt: Optional[str] = None):
         """Update the generation prompt.
@@ -635,6 +522,15 @@ class Pipeline:
         """
         self.stream.stream.update_prompt(prompt)
 
+    @property
+    def frame_lag(self) -> int:
+        """How many frames behind its input `predict()` answers.
+
+        StreamDiffusion denoises consecutive frames as one batch, so a frame
+        leaves the model one call later per extra denoising step.
+        """
+        return len(_T_INDEX_LIST) - 1 if self.stream is not None else 0
+
     def get_output_resolution(self) -> tuple[int, int]:
         """Get the output resolution for the currently loaded model."""
         if self.current_model_key and self.current_model_key in MODELS:
@@ -644,49 +540,43 @@ class Pipeline:
             return (w, h)
         return (config.width, config.height)
 
-    def predict(self, image: Union[Image.Image, np.ndarray]) -> Optional[Image.Image]:
-        """Process an image through the active pipeline."""
-        try:
-            if isinstance(image, np.ndarray):
-                image = Image.fromarray(image)
+    def predict(self, image: Image.Image) -> Image.Image:
+        """Redraw one frame with the loaded model. Raises when the model fails."""
+        if self.stream is not None:
+            return self.stream(image=self.stream.preprocess_image(image))
 
-            out_w, out_h = self.get_output_resolution()
-            image = image.resize((out_w, out_h))
+        # These pipelines take any size, so render in the input's own shape.
+        size = clip_grid(*image.size)
+        # The same noise for every frame, or the video boils.
+        shared = dict(image=image.convert("RGB").resize(size), generator=self._frame_generator())
+        if self.flux_pipe is not None:
+            model = MODELS[self.current_model_key]
+            return self.flux_pipe(
+                prompt_embeds=self._flux_embeds(),
+                width=size[0],
+                height=size[1],
+                guidance_scale=model.guidance_scale,
+                num_inference_steps=model.num_inference_steps,
+                **shared,
+            ).images[0]
+        if self.diffusers_pipe is not None:
+            return self.diffusers_pipe(
+                prompt=self.current_prompt,
+                negative_prompt=self.current_negative_prompt,
+                # Diffusers skips the share of steps that `strength` leaves out.
+                num_inference_steps=ceil(MODELS[self.current_model_key].num_inference_steps / _SDXL_STRENGTH),
+                strength=_SDXL_STRENGTH,
+                guidance_scale=0.0,  # 1-step models (Hyper-SDXL) need CFG=0
+                **shared,
+            ).images[0]
+        raise RuntimeError(self.load_error or "No model is loaded")
 
-            if self.current_pipeline_type in ("flux", "flux-quantized", "flux-4bit") and self.flux_pipe is not None:
-                model_config = MODELS[self.current_model_key]
-                return self.flux_pipe(
-                    prompt=self.current_prompt,
-                    image=image,
-                    height=out_h,
-                    width=out_w,
-                    guidance_scale=model_config.guidance_scale,
-                    num_inference_steps=model_config.num_inference_steps,
-                ).images[0]
+    def _frame_generator(self) -> torch.Generator:
+        return torch.Generator(self.device).manual_seed(_FRAME_SEED)
 
-            if self.current_pipeline_type == "diffusers" and self.diffusers_pipe is not None:
-                model_config = MODELS[self.current_model_key]
-                return self.diffusers_pipe(
-                    prompt=self.current_prompt,
-                    negative_prompt=self.current_negative_prompt,
-                    image=image,
-                    num_inference_steps=model_config.num_inference_steps,
-                    strength=0.5,
-                    guidance_scale=0.0,  # 1-step models (Hyper-SDXL) need CFG=0
-                ).images[0]
-
-            if self.stream is not None:
-                image_tensor = self.stream.preprocess_image(image)
-                return self.stream(image=image_tensor)
-
-            return None
-        except Exception as e:
-            print(f"Prediction error: {e}")
-            return None
-
-    def get_available_models(self) -> Dict[str, str]:
-        """Get list of available models."""
-        return {key: cfg.description for key, cfg in MODELS.items()}
+    def get_available_models(self) -> Dict[str, dict]:
+        """Describe every configured model, including why some are unavailable."""
+        return describe_models()
 
     def get_current_model(self) -> Optional[str]:
         """Get the currently loaded model key."""
@@ -695,12 +585,19 @@ class Pipeline:
 
 # Global pipeline instance
 _pipeline: Optional[Pipeline] = None
+_pipeline_init_lock = threading.Lock()
 
 
-def get_pipeline() -> Pipeline:
-    """Get or create the global pipeline instance."""
+def get_pipeline(first_model: str = DEFAULT_MODEL) -> Pipeline:
+    """The global pipeline. The first call creates it with `first_model` loaded."""
     global _pipeline
-    if _pipeline is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        _pipeline = Pipeline(device=device)
+    with _pipeline_init_lock:
+        if _pipeline is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            _pipeline = Pipeline(first_model, device=device)
+        return _pipeline
+
+
+def loaded_pipeline() -> Optional[Pipeline]:
+    """The pipeline if it already exists. Never loads a model."""
     return _pipeline

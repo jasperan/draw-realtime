@@ -28,6 +28,7 @@ from typing import Optional
 try:
     import triton
     import triton.language as tl
+
     TRITON_AVAILABLE = True
 except ImportError:
     TRITON_AVAILABLE = False
@@ -41,20 +42,27 @@ def is_triton_available() -> bool:
 
 
 if TRITON_AVAILABLE:
+
     @triton.jit
     def _ternary_matmul_kernel_tiled(
         # Pointers
-        x_ptr,          # Input: [M, K]
-        w_packed_ptr,   # Packed weights: [N, K//4]
-        scale_ptr,      # Scale: scalar
-        bias_ptr,       # Bias: [N] or None
-        out_ptr,        # Output: [M, N]
+        x_ptr,  # Input: [M, K]
+        w_packed_ptr,  # Packed weights: [N, K//4]
+        scale_ptr,  # Scale: scalar
+        bias_ptr,  # Bias: [N] or None
+        out_ptr,  # Output: [M, N]
         # Shapes
-        M, N, K, K_packed,
+        M,
+        N,
+        K,
+        K_packed,
         # Strides
-        stride_xm, stride_xk,
-        stride_wn, stride_wk,
-        stride_om, stride_on,
+        stride_xm,
+        stride_xk,
+        stride_wn,
+        stride_wk,
+        stride_om,
+        stride_on,
         # Meta
         HAS_BIAS: tl.constexpr,
         BLOCK_M: tl.constexpr,
@@ -106,10 +114,18 @@ if TRITON_AVAILABLE:
 
             # Load x values and compute outer products
             # Using precomputed base to reduce address calculation
-            x0 = tl.load(x_base + (k_base + 0) * stride_xk, mask=m_mask & ((k_base + 0) < K), other=0.0).to(tl.float32)
-            x1 = tl.load(x_base + (k_base + 1) * stride_xk, mask=m_mask & ((k_base + 1) < K), other=0.0).to(tl.float32)
-            x2 = tl.load(x_base + (k_base + 2) * stride_xk, mask=m_mask & ((k_base + 2) < K), other=0.0).to(tl.float32)
-            x3 = tl.load(x_base + (k_base + 3) * stride_xk, mask=m_mask & ((k_base + 3) < K), other=0.0).to(tl.float32)
+            x0 = tl.load(x_base + (k_base + 0) * stride_xk, mask=m_mask & ((k_base + 0) < K), other=0.0).to(
+                tl.float32
+            )
+            x1 = tl.load(x_base + (k_base + 1) * stride_xk, mask=m_mask & ((k_base + 1) < K), other=0.0).to(
+                tl.float32
+            )
+            x2 = tl.load(x_base + (k_base + 2) * stride_xk, mask=m_mask & ((k_base + 2) < K), other=0.0).to(
+                tl.float32
+            )
+            x3 = tl.load(x_base + (k_base + 3) * stride_xk, mask=m_mask & ((k_base + 3) < K), other=0.0).to(
+                tl.float32
+            )
 
             # Accumulate outer products
             acc += x0[:, None] * w0[None, :]
@@ -189,11 +205,21 @@ def ternary_matmul_triton(
 
     # Launch optimized tiled kernel
     _ternary_matmul_kernel_tiled[grid](
-        x, w_packed, scale, bias, out,
-        M, N, K, K_packed,
-        x.stride(0), x.stride(1),
-        w_packed.stride(0), w_packed.stride(1),
-        out.stride(0), out.stride(1),
+        x,
+        w_packed,
+        scale,
+        bias,
+        out,
+        M,
+        N,
+        K,
+        K_packed,
+        x.stride(0),
+        x.stride(1),
+        w_packed.stride(0),
+        w_packed.stride(1),
+        out.stride(0),
+        out.stride(1),
         HAS_BIAS=(bias is not None),
         BLOCK_M=BLOCK_M,
         BLOCK_N=BLOCK_N,
@@ -311,21 +337,15 @@ class TernaryLinear(nn.Module):
 
         # Packed weights: [out_features, padded_in // 4]
         self.register_buffer(
-            "weight_packed",
-            torch.zeros(out_features, padded_in // 4, dtype=torch.uint8, device=device)
+            "weight_packed", torch.zeros(out_features, padded_in // 4, dtype=torch.uint8, device=device)
         )
 
         # Scale factor
-        self.register_buffer(
-            "weight_scale",
-            torch.ones(1, dtype=dtype or torch.float16, device=device)
-        )
+        self.register_buffer("weight_scale", torch.ones(1, dtype=dtype or torch.float16, device=device))
 
         # Bias
         if bias:
-            self.bias = nn.Parameter(
-                torch.zeros(out_features, dtype=dtype or torch.float16, device=device)
-            )
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=dtype or torch.float16, device=device))
         else:
             self.register_parameter("bias", None)
 
@@ -449,10 +469,7 @@ class TernaryLinear(nn.Module):
         """Unpack weights from 2-bit to float16."""
         from ..packing import unpack_for_triton
 
-        w_ternary = unpack_for_triton(
-            self.weight_packed,
-            (self.out_features, self.original_in_features)
-        )
+        w_ternary = unpack_for_triton(self.weight_packed, (self.out_features, self.original_in_features))
         return w_ternary.to(self.weight_scale.dtype)
 
     def _get_weight(self) -> torch.Tensor:

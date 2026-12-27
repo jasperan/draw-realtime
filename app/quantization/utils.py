@@ -151,7 +151,11 @@ def load_quantized_model(
     if missing and strict:
         print(f"Warning: Missing keys: {missing[:5]}..." if len(missing) > 5 else f"Missing keys: {missing}")
     if unexpected and strict:
-        print(f"Warning: Unexpected keys: {unexpected[:5]}..." if len(unexpected) > 5 else f"Unexpected keys: {unexpected}")
+        print(
+            f"Warning: Unexpected keys: {unexpected[:5]}..."
+            if len(unexpected) > 5
+            else f"Unexpected keys: {unexpected}"
+        )
 
     print(f"Loaded quantized model from {quantized_path}")
 
@@ -218,7 +222,7 @@ def pack_ternary_weights(weight_ternary: torch.Tensor) -> torch.Tensor:
     packed = torch.zeros(packed_len, dtype=torch.uint8, device=flat.device)
 
     for i in range(4):
-        packed |= (mapped[i::4].to(torch.uint8) << (i * 2))
+        packed |= mapped[i::4].to(torch.uint8) << (i * 2)
 
     return packed
 
@@ -284,7 +288,7 @@ def verify_quantized_model(
 
     # Get encoder hidden size from UNet config
     # SD-Turbo uses cross_attention_dim of 1024, SD 1.5 uses 768
-    cross_attention_dim = getattr(original_unet.config, 'cross_attention_dim', 768)
+    cross_attention_dim = getattr(original_unet.config, "cross_attention_dim", 768)
     if isinstance(cross_attention_dim, (list, tuple)):
         cross_attention_dim = cross_attention_dim[-1]  # Use last value if it's a list
     encoder_hidden_states = torch.randn(1, 77, cross_attention_dim, device=device, dtype=torch.float16)

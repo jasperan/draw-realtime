@@ -5,7 +5,8 @@ All pipeline/model operations are mocked so tests run without GPU.
 
 import io
 import sys
-from unittest.mock import patch, MagicMock
+from pathlib import Path
+from unittest.mock import AsyncMock, patch, MagicMock
 
 import numpy as np
 import pytest
@@ -29,6 +30,7 @@ from app.config import config  # noqa: E402  (after the module mocks above)
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def mock_deps(tmp_path):
     """Mock all heavy dependencies (pipeline, processor, multistyle)."""
@@ -39,9 +41,7 @@ def mock_deps(tmp_path):
     }
     mock_pipeline.get_current_model.return_value = "sd-turbo"
     mock_pipeline.get_output_resolution.return_value = (512, 512)
-    mock_pipeline.predict.return_value = Image.fromarray(
-        np.zeros((512, 512, 3), dtype=np.uint8)
-    )
+    mock_pipeline.predict.return_value = Image.fromarray(np.zeros((512, 512, 3), dtype=np.uint8))
     mock_pipeline.load_model.return_value = True
 
     outputs_dir = tmp_path / "outputs"
@@ -72,20 +72,24 @@ def mock_deps(tmp_path):
 @pytest.fixture
 def client(mock_deps):
     """Create a TestClient with mocked dependencies."""
-    with patch("app.main.get_pipeline", return_value=mock_deps["pipeline"]), \
-         patch("app.main.get_processor", return_value=mock_deps["processor"]), \
-         patch("app.main.get_multistyle_processor", return_value=mock_deps["multistyle"]):
-
+    with (
+        patch("app.main.get_pipeline", return_value=mock_deps["pipeline"]),
+        patch("app.main.get_processor", return_value=mock_deps["processor"]),
+        patch("app.main.get_multistyle_processor", return_value=mock_deps["multistyle"]),
+    ):
         from app.main import App
+
         test_app = App()
 
         from fastapi.testclient import TestClient
+
         yield TestClient(test_app.app, base_url="http://localhost")
 
 
 # ---------------------------------------------------------------------------
 # GET /api/settings
 # ---------------------------------------------------------------------------
+
 
 class TestGetSettings:
     def test_returns_settings(self, client):
@@ -97,6 +101,20 @@ class TestGetSettings:
         assert "presets" in data
         assert "width" in data
 
+    def test_settings_do_not_wait_for_a_model(self, client):
+        """The page must open while gigabytes of weights are still loading."""
+        with patch("app.main.get_pipeline", side_effect=AssertionError("loaded a model")):
+            assert client.get("/api/settings").status_code == 200
+
+    def test_models_say_why_they_are_unavailable(self, client):
+        models = client.get("/api/settings").json()["models"]
+        assert models["sd-turbo"]["unavailable"] is None
+        assert models["sd-turbo"]["live"] is True
+        # The ternary weights are produced by a script and never ship.
+        with patch("app.availability.PROJECT_ROOT", Path("/nonexistent")):
+            models = client.get("/api/settings").json()["models"]
+        assert models["sd-turbo-1.58bit"]["unavailable"]
+
     def test_settings_contain_default_model(self, client):
         resp = client.get("/api/settings")
         data = resp.json()
@@ -106,6 +124,7 @@ class TestGetSettings:
 # ---------------------------------------------------------------------------
 # GET /api/videos
 # ---------------------------------------------------------------------------
+
 
 class TestListVideos:
     def test_list_videos(self, client):
@@ -119,6 +138,7 @@ class TestListVideos:
 # POST /api/upload
 # ---------------------------------------------------------------------------
 
+
 class TestUploadVideo:
     def test_upload_rejects_invalid_extension(self, client):
         """Uploading a non-video file should be rejected."""
@@ -128,7 +148,7 @@ class TestUploadVideo:
             files={"file": ("test.txt", io.BytesIO(file_content), "text/plain")},
         )
         assert resp.status_code == 400
-        assert "Invalid file type" in resp.json()["detail"]
+        assert "mp4" in resp.json()["detail"]
 
     def test_upload_rejects_empty_filename(self, client):
         """Uploading without filename should be rejected."""
@@ -156,6 +176,7 @@ class TestUploadVideo:
 # POST /api/process
 # ---------------------------------------------------------------------------
 
+
 class TestProcessVideo:
     def test_uploaded_file_path_traversal_rejected(self, client):
         resp = client.post(
@@ -165,9 +186,79 @@ class TestProcessVideo:
         assert resp.status_code == 400
 
 
+class TestUploadThenProcess:
+    """The way the page does it, with the real processor and no model."""
+
+    @pytest.fixture
+    def processor(self, client, tmp_path):  # `client` makes the folders first
+        from app.video_processor import VideoProcessor
+
+        with patch("app.video_processor.config") as config:
+            config.outputs_dir = str(tmp_path / "outputs")
+            processor = VideoProcessor()
+        processor.uploads_dir = tmp_path / "uploads"
+        processor.uploads_dir.mkdir(exist_ok=True)
+        processor.process_job = AsyncMock()
+        with patch("app.main.get_processor", return_value=processor), patch("app.main.get_pipeline"):
+            yield processor
+
+    @pytest.fixture
+    def upload(self, client, processor, create_dummy_video):
+        def send(name: str) -> str:
+            with open(create_dummy_video("clip.mp4"), "rb") as video:
+                resp = client.post("/api/upload", files={"file": (name, video, "video/mp4")})
+            assert resp.status_code == 200, resp.text
+            return resp.json()["filename"]
+
+        return send
+
+    @pytest.mark.parametrize("name", ["my..clip.mp4", "x" * 300 + ".mp4", "été à Paris?.mp4", "....mp4"])
+    def test_any_file_name_works(self, client, processor, upload, name):
+        fields = {"uploaded_file": upload(name), "prompt": "a dog", "medium": "oil"}
+        resp = client.post("/api/process", data=fields)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["params"]["strength"] == 0.45
+
+    @pytest.mark.parametrize(
+        ("fields", "status", "complaint"),
+        [
+            ({"model": "nope"}, 400, "nope"),
+            ({"strength": "4"}, 422, "strength"),
+            ({"seed": "-5"}, 422, "seed"),
+            ({"medium": "crayon"}, 422, "medium"),
+            ({"medium": "crayon", "model": "flux-klein-4bit"}, 422, "medium"),
+            ({"strength": "0.4", "model": "flux-klein-4bit"}, 422, "strength"),
+        ],
+    )
+    def test_bad_settings_are_named_and_start_nothing(
+        self, client, processor, upload, fields, status, complaint
+    ):
+        with patch("app.main.unavailable_reason", return_value=None):
+            resp = client.post(
+                "/api/process", data={"uploaded_file": upload("a.mp4"), "prompt": "a dog", **fields}
+            )
+        assert resp.status_code == status
+        assert complaint in resp.json()["detail"]
+        assert processor.jobs == {}
+
+    def test_week_old_uploads_go_when_a_new_one_arrives(self, processor, upload):
+        import os
+        import time
+
+        old = processor.uploads_dir / upload("old.mp4")
+        used = processor.uploads_dir / upload("used.mp4")
+        processor.create_job(str(used), "a dog", "sd-turbo")
+        for path in (old, used):
+            os.utime(path, (time.time() - 8 * 24 * 3600,) * 2)
+        upload("new.mp4")
+        assert not old.exists()
+        assert used.exists()
+
+
 # ---------------------------------------------------------------------------
 # GET /api/jobs
 # ---------------------------------------------------------------------------
+
 
 class TestListJobs:
     def test_list_empty_jobs(self, client):
@@ -180,6 +271,7 @@ class TestListJobs:
 # GET /api/job/{job_id}
 # ---------------------------------------------------------------------------
 
+
 class TestGetJobStatus:
     def test_missing_job_returns_404(self, client):
         resp = client.get("/api/job/nonexistent")
@@ -190,9 +282,10 @@ class TestGetJobStatus:
 # GET /api/output/{filename}
 # ---------------------------------------------------------------------------
 
+
 class TestGetOutputVideo:
     def test_path_traversal_rejected(self, client):
-        resp = client.get("/api/output/..secret.mp4")
+        resp = client.get("/api/output/..%5Csecret.mp4")
         assert resp.status_code == 400
 
     def test_missing_output_returns_404(self, client):
@@ -211,9 +304,10 @@ class TestGetOutputVideo:
 # GET /api/input/{filename}
 # ---------------------------------------------------------------------------
 
+
 class TestGetInputVideo:
     def test_path_traversal_rejected(self, client):
-        resp = client.get("/api/input/..secret.mp4")
+        resp = client.get("/api/input/..%5Csecret.mp4")
         assert resp.status_code == 400
 
     def test_serves_uploaded_file(self, client, mock_deps):
@@ -233,6 +327,7 @@ class TestGetInputVideo:
 # DELETE /api/job/{job_id}
 # ---------------------------------------------------------------------------
 
+
 class TestDeleteJob:
     def test_delete_nonexistent_job_404(self, client):
         resp = client.delete("/api/job/nonexistent")
@@ -243,9 +338,10 @@ class TestDeleteJob:
 # GET /api/preview/{filename}
 # ---------------------------------------------------------------------------
 
+
 class TestGetPreviewFrame:
     def test_path_traversal_rejected(self, client):
-        resp = client.get("/api/preview/..secret.jpg")
+        resp = client.get("/api/preview/..%5Csecret.jpg")
         assert resp.status_code == 400
 
     def test_missing_preview_returns_404(self, client):
@@ -265,6 +361,7 @@ class TestGetPreviewFrame:
 # ---------------------------------------------------------------------------
 # GET /api/outputs
 # ---------------------------------------------------------------------------
+
 
 class TestListOutputs:
     def test_list_empty_outputs(self, client, mock_deps):
@@ -290,6 +387,7 @@ class TestListOutputs:
 # GET /api/output-thumbnail/{filename}
 # ---------------------------------------------------------------------------
 
+
 class TestGetOutputThumbnail:
     def test_generates_thumbnail_for_short_video(self, client, mock_deps, create_dummy_video):
         create_dummy_video("short.mp4", directory=mock_deps["processor"].outputs_dir)
@@ -307,9 +405,10 @@ class TestGetOutputThumbnail:
 # DELETE /api/output/{filename}
 # ---------------------------------------------------------------------------
 
+
 class TestDeleteOutput:
     def test_path_traversal_rejected(self, client):
-        resp = client.delete("/api/output/..secret.mp4")
+        resp = client.delete("/api/output/..%5Csecret.mp4")
         assert resp.status_code == 400
 
     def test_missing_output_returns_404(self, client):
@@ -320,6 +419,7 @@ class TestDeleteOutput:
 # ---------------------------------------------------------------------------
 # CORS policy
 # ---------------------------------------------------------------------------
+
 
 class TestCorsPolicy:
     def test_arbitrary_origin_is_not_reflected(self, client):
@@ -359,6 +459,7 @@ def test_cors_origins_env_override(monkeypatch):
 # GET /api/multistyle/styles
 # ---------------------------------------------------------------------------
 
+
 class TestMultistyleStyles:
     def test_returns_styles(self, client):
         resp = client.get("/api/multistyle/styles")
@@ -370,6 +471,7 @@ class TestMultistyleStyles:
 # ---------------------------------------------------------------------------
 # POST /api/multistyle/process
 # ---------------------------------------------------------------------------
+
 
 class TestMultistyleProcess:
     def test_uploaded_file_path_traversal_rejected(self, client):
@@ -383,6 +485,7 @@ class TestMultistyleProcess:
 # ---------------------------------------------------------------------------
 # Request authority guard (foreign Origin / unexpected Host)
 # ---------------------------------------------------------------------------
+
 
 class TestRequestAuthorityGuard:
     def test_foreign_origin_upload_rejected(self, client, mock_deps):
@@ -399,13 +502,35 @@ class TestRequestAuthorityGuard:
         assert resp.status_code == 403
 
     def test_local_ui_origin_and_ip_host_allowed(self, client):
-        assert client.get(
-            "/api/settings", headers={"Origin": "http://localhost:7860"}
-        ).status_code == 200
-        assert client.get(
-            "/api/settings", headers={"Host": "192.168.1.5:7860", "Origin": "http://192.168.1.5:7860"}
-        ).status_code == 200
+        assert client.get("/api/settings", headers={"Origin": "http://localhost:7860"}).status_code == 200
+        assert (
+            client.get(
+                "/api/settings", headers={"Host": "192.168.1.5:7860", "Origin": "http://192.168.1.5:7860"}
+            ).status_code
+            == 200
+        )
 
     def test_allowed_hosts_env(self, client, monkeypatch):
         monkeypatch.setenv("ALLOWED_HOSTS", "box.lan")
         assert client.get("/api/settings", headers={"Host": "box.lan:7860"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "name", ["", ".", "..", "../x.mp4", "..\\x.mp4", "/etc/passwd", "a/b.mp4", "x\x00.mp4", "link.mp4"]
+)
+def test_safe_path_refuses_every_way_out(tmp_path, name):
+    from fastapi import HTTPException
+
+    from app.main import _safe_path
+
+    folder = tmp_path / "outputs"
+    folder.mkdir()
+    (folder / "link.mp4").symlink_to(tmp_path / "secret.mp4")
+    with pytest.raises(HTTPException):
+        _safe_path(folder, name)
+
+
+def test_safe_path_takes_dots_in_a_name(tmp_path):
+    from app.main import _safe_path
+
+    assert _safe_path(tmp_path, "take..2.mp4") == (tmp_path / "take..2.mp4").resolve()

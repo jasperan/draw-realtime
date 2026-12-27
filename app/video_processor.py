@@ -1,20 +1,31 @@
 """Video-to-video batch processor using StreamDiffusion."""
 
 import asyncio
+import logging
 import os
-import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Optional, Dict
-import cv2
-import numpy as np
 from PIL import Image
 
-from app.config import config
-from app.pipeline import pipeline_lock
+from app.clip import ClipWriter, probe_clip, read_frames, render_aligned
+from app.availability import is_live
+from app.config import MEDIUMS, MODELS, config
+from app.library import clip_title, write_note
+from app.live import LiveParams, clip_grid, output_size
+from app.pipeline import gpu_lock
+
+logger = logging.getLogger(__name__)
+
+# How often the live preview pair on disk is refreshed during a render.
+_PREVIEW_INTERVAL_SECONDS = 0.5
+
+# Where a clip starts to look painted while the picture still holds together from
+# frame to frame.
+CLIP_LOOK = {"strength": 0.45, "grain": 0.35}
 
 
 class JobStatus(str, Enum):
@@ -22,6 +33,14 @@ class JobStatus(str, Enum):
     PROCESSING = "processing"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+_FINISHED = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
+
+
+class JobCancelled(Exception):
+    """Raised inside a worker when its job was cancelled."""
 
 
 def _remove_paths(*paths: str) -> None:
@@ -38,16 +57,23 @@ def _remove_paths(*paths: str) -> None:
 @dataclass
 class ProcessingJob:
     """Represents a video processing job."""
+
     job_id: str
     input_path: str
     output_path: str
     prompt: str
     model: str
+    # Settings for the whole-frame engine. None renders through StreamDiffusion's
+    # own two-step stream.
+    params: Optional[LiveParams] = None
+    medium: Optional[str] = None
+    seed: int = -1  # Text-to-video only
     status: JobStatus = JobStatus.PENDING
     progress: float = 0.0
     current_frame: int = 0
     total_frames: int = 0
     fps: float = 30.0
+    size: tuple[int, int] = (512, 512)  # Output size, in the shape of the input
     processing_fps: float = 0.0  # Actual processing speed
     eta_seconds: float = 0.0  # Estimated time remaining
     error: Optional[str] = None
@@ -57,6 +83,7 @@ class ProcessingJob:
     # For real-time preview
     preview_frame_path: Optional[str] = None  # Path to latest output frame image
     input_frame_path: Optional[str] = None  # Path to corresponding input frame
+    cancel_requested: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -65,6 +92,8 @@ class ProcessingJob:
             "output_filename": os.path.basename(self.output_path),
             "prompt": self.prompt,
             "model": self.model,
+            "medium": self.medium,
+            "params": self.params.model_dump(exclude={"prompt"}) if self.params else None,
             "status": self.status.value,
             "progress": round(self.progress, 2),
             "current_frame": self.current_frame,
@@ -81,6 +110,26 @@ class ProcessingJob:
         }
 
 
+def engine_params(
+    model: str, prompt: str, medium: str | None = None, **dials: float | int | None
+) -> LiveParams | None:
+    """Settings for the whole-frame engine, or None if the clip does not need it.
+
+    `dials` are LiveParams fields, None where the user said nothing. Raises
+    ValueError for a setting that would have no effect.
+    """
+    dials = {name: value for name, value in dials.items() if value is not None}
+    if medium is not None and medium not in MEDIUMS:
+        raise ValueError(f"Unknown medium, use one of {', '.join(MEDIUMS)}")
+    if is_live(model):
+        if medium is None and not dials:
+            return None
+        return LiveParams(prompt=prompt, medium=medium, **{**CLIP_LOOK, **dials})
+    if dials:
+        raise ValueError(f"{MODELS[model].name} has no {next(iter(dials))} setting")
+    return None
+
+
 class VideoProcessor:
     """Processes videos through StreamDiffusion pipeline."""
 
@@ -93,67 +142,42 @@ class VideoProcessor:
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.preview_dir.mkdir(parents=True, exist_ok=True)
 
-    def _reencode_to_h264(self, source_path: str) -> bool:
-        """Re-encode an mp4 in place to H.264 for browser compatibility.
-
-        Writes to a sibling file, then atomically swaps it in. Returns
-        False and leaves the original intact if ffmpeg fails.
-        """
-        final_path = source_path.replace('.mp4', '_h264.mp4')
-        result = subprocess.run([
-            'ffmpeg', '-y', '-i', source_path,
-            '-c:v', 'libx264', '-preset', 'fast',
-            '-crf', '23', '-pix_fmt', 'yuv420p',
-            final_path,
-        ], capture_output=True, text=True)
-
-        if result.returncode != 0:
-            _remove_paths(final_path)
-            return False
-
-        try:
-            os.replace(final_path, source_path)  # atomic on POSIX + Windows
-        except OSError:
-            _remove_paths(final_path)
-            return False
-        return True
-
     def delete_job(self, job_id: str) -> bool:
-        """Remove a job from the registry. Returns True if removed."""
-        return self.jobs.pop(job_id, None) is not None
+        """Forget a job, stopping it first if it is running. Returns True if it existed."""
+        job = self.jobs.pop(job_id, None)
+        if job is None:
+            return False
+        job.cancel_requested = True
+        return True
 
     def create_job(
         self,
         input_path: str,
         prompt: str,
         model: str,
+        medium: Optional[str] = None,
+        **dials: float | int | None,
     ) -> ProcessingJob:
-        """Create a new processing job."""
+        """Create a new processing job. For `dials` see engine_params()."""
+        params = engine_params(model, prompt, medium, **dials)
         self.cleanup_old_jobs()  # Opportunistic trim to bound memory growth.
         job_id = str(uuid.uuid4())[:8]
+        output_path = str(self.outputs_dir / f"{clip_title(input_path)}_{medium or model}_{job_id}.mp4")
 
-        # Create output filename
-        input_name = Path(input_path).stem
-        output_filename = f"{input_name}_{job_id}_output.mp4"
-        output_path = str(self.outputs_dir / output_filename)
-
-        # Get video info
-        cap = cv2.VideoCapture(input_path)
-        if not cap.isOpened():
-            raise ValueError(f"Cannot open video: {input_path}")
-
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-
+        clip = probe_clip(input_path)
+        if Path(input_path).parent == self.uploads_dir:
+            Path(input_path).touch()  # Still in use, see expire_uploads()
         job = ProcessingJob(
             job_id=job_id,
             input_path=input_path,
             output_path=output_path,
             prompt=prompt,
             model=model,
-            total_frames=total_frames,
-            fps=fps,
+            params=params,
+            total_frames=clip.frames,
+            fps=clip.fps,
+            size=output_size(clip.width, clip.height),
+            medium=medium,
         )
 
         self.jobs[job_id] = job
@@ -165,6 +189,7 @@ class VideoProcessor:
         model: str,
         num_frames: int = 21,
         fps: float = 16.0,
+        seed: int = -1,
     ) -> ProcessingJob:
         """Create a text-to-video generation job (MonarchRT).
 
@@ -184,6 +209,7 @@ class VideoProcessor:
             model=model,
             total_frames=num_frames,
             fps=fps,
+            seed=seed,
         )
 
         self.jobs[job_id] = job
@@ -199,86 +225,50 @@ class VideoProcessor:
         job = self.jobs.get(job_id)
         if not job:
             return False
-        return await asyncio.to_thread(self._process_generate_job_sync, job, pipeline)
+        return await asyncio.to_thread(self.run_generate_job, job, pipeline)
 
-    def _process_generate_job_sync(self, job: "ProcessingJob", pipeline) -> bool:
+    def run_generate_job(self, job: "ProcessingJob", pipeline) -> bool:
         """Blocking body of process_generate_job. Runs in a worker thread.
 
-        Holds pipeline_lock for the entire run so concurrent jobs can't
+        Holds the GPU for the entire run so concurrent jobs can't
         swap the loaded model out from under us.
         """
-        job.status = JobStatus.PROCESSING
-        job.started_at = time.time()
-
-        with pipeline_lock():
+        writer = None
+        with gpu_lock.hold("text"):
             try:
-                if job.model != pipeline.get_current_model():
-                    if not pipeline.load_model(job.model):
-                        raise ValueError(f"Failed to load model: {job.model}")
+                self._begin(job, pipeline)
                 pipeline.update_prompt(job.prompt)
-
-                from app.config import MODELS
-                model_config = MODELS.get(job.model)
-                num_frames = model_config.num_output_frames if model_config else job.total_frames
-                out_w = model_config.width if model_config and model_config.width else 832
-                out_h = model_config.height if model_config and model_config.height else 480
-
-                job.total_frames = num_frames
+                size = pipeline.get_output_resolution()
                 job.progress = 5.0
 
                 frames = pipeline.generate_video(
                     prompt=job.prompt,
-                    num_frames=num_frames,
-                    width=out_w,
-                    height=out_h,
+                    num_frames=job.total_frames,
+                    width=size[0],
+                    height=size[1],
+                    seed=job.seed,
                 )
-
                 if not frames:
                     raise ValueError("MonarchRT generation returned no frames")
 
-                job.progress = 70.0
-
-                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-                out = cv2.VideoWriter(job.output_path, fourcc, job.fps, (out_w, out_h))
-
-                for i, frame in enumerate(frames):
-                    output_array = np.array(frame)
-                    output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
-
-                    h, w = output_bgr.shape[:2]
-                    if w != out_w or h != out_h:
-                        output_bgr = cv2.resize(output_bgr, (out_w, out_h))
-
-                    out.write(output_bgr)
-
-                    job.current_frame = i + 1
-                    job.progress = 70.0 + (i / max(1, len(frames))) * 20.0
-
-                    # Save a preview frame at start, end, and a few mid-points.
-                    if i == 0 or i == len(frames) - 1 or i % max(1, len(frames) // 5) == 0:
-                        output_preview_path = str(self.preview_dir / f"{job.job_id}_output.jpg")
-                        output_temp = str(self.preview_dir / f"{job.job_id}_output_tmp.jpg")
-                        cv2.imwrite(output_temp, output_bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        os.replace(output_temp, output_preview_path)
-                        job.preview_frame_path = f"{job.job_id}_output.jpg"
-
-                out.release()
-
-                job.progress = 90.0
-                self._reencode_to_h264(job.output_path)
-
-                job.status = JobStatus.COMPLETED
-                job.completed_at = time.time()
-                job.progress = 100.0
-                return True
-
+                job.total_frames = len(frames)
+                writer = ClipWriter(job.output_path, size, job.fps)
+                for index, frame in enumerate(frames, 1):
+                    if job.cancel_requested:
+                        raise JobCancelled
+                    writer.write(frame)
+                    job.current_frame = index
+                    job.progress = 80.0 + 20.0 * index / len(frames)
+                writer.close()
+                if job.cancel_requested:  # Stopped while ffmpeg finished the file
+                    _remove_paths(job.output_path)
+                    raise JobCancelled
+                self._save_preview(job, None, frames[-1])
+                return self._complete(job)
             except Exception as e:
-                return self._fail_job(
-                    job,
-                    e,
-                    "MonarchRT generation error",
-                    cleanup_paths=(job.output_path,),
-                )
+                if writer is not None:
+                    writer.abort()
+                return self._fail_job(job, e, "MonarchRT generation error")
 
     async def process_job(self, job_id: str, pipeline) -> bool:
         """Async entry point for a video-to-video job.
@@ -290,140 +280,120 @@ class VideoProcessor:
         job = self.jobs.get(job_id)
         if not job:
             return False
-        return await asyncio.to_thread(self._process_job_sync, job, pipeline)
+        return await asyncio.to_thread(self.run_job, job, pipeline)
 
-    def _process_job_sync(self, job: "ProcessingJob", pipeline) -> bool:
+    def run_job(self, job: "ProcessingJob", pipeline) -> bool:
         """Blocking body of process_job. Runs in a worker thread.
 
-        Holds pipeline_lock for the whole run so a concurrent job can't
+        Holds the GPU for the whole run so a concurrent job can't
         swap the loaded model between frames.
         """
+        writer = None
+        with gpu_lock.hold("clip"):
+            try:
+                self._begin(job, pipeline)
+                writer = self._render_clip(job, pipeline)
+                writer.close()
+                if job.cancel_requested:  # Stopped while ffmpeg finished the file
+                    _remove_paths(job.output_path)
+                    raise JobCancelled
+                return self._complete(job)
+            except Exception as e:
+                if writer is not None:
+                    writer.abort()
+                return self._fail_job(job, e, "Processing error")
+
+    def _render_clip(self, job: "ProcessingJob", pipeline) -> Optional[ClipWriter]:
+        """Render every frame of the job's clip and return the open writer."""
+        grid = clip_grid(*job.size)
+        frames = (frame.resize(grid, Image.Resampling.LANCZOS) for frame in read_frames(job.input_path))
+        if job.params is not None:
+            engine = pipeline.live_engine
+            if engine is None:
+                raise ValueError("Media and strength need ACCELERATION=xformers")
+            pairs = render_aligned(frames, lambda frame: engine.render(frame, job.params))
+        else:
+            subject = job.prompt
+            pipeline.update_prompt(MEDIUMS[job.medium].describe(subject) if job.medium else subject)
+            pairs = render_aligned(frames, pipeline.predict, pipeline.frame_lag)
+
+        writer = ClipWriter(job.output_path, job.size, job.fps, audio_from=job.input_path)
+        try:
+            started = last_preview = time.monotonic()
+            for index, (source, output) in enumerate(pairs, 1):
+                if job.cancel_requested:
+                    raise JobCancelled
+                writer.write(output)
+
+                now = time.monotonic()
+                job.current_frame = index
+                # Frame counts from some containers are estimates or zero.
+                job.total_frames = max(job.total_frames, index)
+                job.progress = 100.0 * index / job.total_frames
+                job.processing_fps = index / max(now - started, 1e-6)
+                job.eta_seconds = (job.total_frames - index) / job.processing_fps
+                if index == 1 or now - last_preview >= _PREVIEW_INTERVAL_SECONDS:
+                    self._save_preview(job, source.resize(job.size), output.resize(job.size))
+                    last_preview = now
+        except BaseException:
+            writer.abort()
+            raise
+        return writer
+
+    def _begin(self, job: "ProcessingJob", pipeline) -> None:
+        """Mark the job running and make sure its model is loaded."""
+        if job.cancel_requested:
+            raise JobCancelled
         job.status = JobStatus.PROCESSING
         job.started_at = time.time()
+        if job.model != pipeline.get_current_model() and not pipeline.load_model(job.model):
+            reason = getattr(pipeline, "load_error", None)
+            raise ValueError(f"Failed to load model {job.model}" + (f": {reason}" if reason else ""))
 
-        input_preview_path = str(self.preview_dir / f"{job.job_id}_input.jpg")
-        output_preview_path = str(self.preview_dir / f"{job.job_id}_output.jpg")
+    def _save_preview(self, job: "ProcessingJob", source: Optional[Image.Image], output: Image.Image) -> None:
+        """Replace the job's preview images. Atomic, so readers never see half a JPEG."""
 
-        with pipeline_lock():
-            cap = out = None
-            try:
-                if job.model != pipeline.get_current_model():
-                    if not pipeline.load_model(job.model):
-                        raise ValueError(f"Failed to load model: {job.model}")
-                pipeline.update_prompt(job.prompt)
+        def save(image: Image.Image, kind: str) -> str:
+            name = f"{job.job_id}_{kind}.jpg"
+            temporary = self.preview_dir / f".{name}"
+            image.save(temporary, "JPEG", quality=88)
+            temporary.replace(self.preview_dir / name)
+            return name
 
-                cap = cv2.VideoCapture(job.input_path)
-                if not cap.isOpened():
-                    raise ValueError(f"Cannot open video: {job.input_path}")
+        if source is not None:
+            job.input_frame_path = save(source, "input")
+        job.preview_frame_path = save(output, "output")
 
-                out_w, out_h = pipeline.get_output_resolution()
-                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-                out = cv2.VideoWriter(job.output_path, fourcc, job.fps, (out_w, out_h))
+    @staticmethod
+    def _complete(job: "ProcessingJob") -> bool:
+        job.progress = 100.0
+        job.eta_seconds = 0.0
+        job.completed_at = time.time()
+        job.status = JobStatus.COMPLETED
+        dials = job.params.model_dump(include={"strength", "steps", "grain", "seed"}) if job.params else {}
+        write_note(
+            job.output_path,
+            source=clip_title(job.input_path) if job.input_path else None,
+            prompt=job.prompt,
+            medium=job.medium,
+            model=job.model,
+            **dials,
+        )
+        return True
 
-                frame_idx = 0
-                frames_written = 0
-                last_speed_update = time.time()
-                frames_since_update = 0
-
-                while True:
-                    ret, frame = cap.read()
-                    if not ret:
-                        break
-
-                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    pil_image = Image.fromarray(frame_rgb)
-
-                    output_image = pipeline.predict(pil_image)
-
-                    # Resize the input frame to preview resolution so the
-                    # split-view previews line up side by side.
-                    input_resized = cv2.resize(frame, (out_w, out_h))
-
-                    if output_image is not None:
-                        output_array = np.array(output_image)
-                        output_bgr = cv2.cvtColor(output_array, cv2.COLOR_RGB2BGR)
-                        out.write(output_bgr)
-                        frames_written += 1
-                    else:
-                        # Prediction failed: reuse the input as a placeholder
-                        # so the preview still shows something.
-                        output_bgr = input_resized
-
-                    # Every 100 frames, refresh the preview images atomically
-                    # so the HTTP handler never serves half-written JPEGs.
-                    if frame_idx % 100 == 0:
-                        input_temp = str(self.preview_dir / f"{job.job_id}_input_tmp.jpg")
-                        output_temp = str(self.preview_dir / f"{job.job_id}_output_tmp.jpg")
-                        cv2.imwrite(input_temp, input_resized, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        cv2.imwrite(output_temp, output_bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        os.replace(input_temp, input_preview_path)
-                        os.replace(output_temp, output_preview_path)
-                        job.input_frame_path = f"{job.job_id}_input.jpg"
-                        job.preview_frame_path = f"{job.job_id}_output.jpg"
-
-                    frame_idx += 1
-                    frames_since_update += 1
-                    job.current_frame = frame_idx
-                    # Guard against frame-count probing failures (VFR codecs,
-                    # stream errors) that would otherwise divide by zero.
-                    job.progress = (frame_idx / max(1, job.total_frames)) * 100
-
-                    now = time.time()
-                    if now - last_speed_update >= 1.0:
-                        job.processing_fps = frames_since_update / (now - last_speed_update)
-                        frames_remaining = job.total_frames - frame_idx
-                        if job.processing_fps > 0:
-                            job.eta_seconds = frames_remaining / job.processing_fps
-                        last_speed_update = now
-                        frames_since_update = 0
-
-                cap.release()
-                out.release()
-
-                if frames_written == 0:
-                    raise ValueError(
-                        "No output frames were produced "
-                        f"({frame_idx} input frames read); the model failed on every frame"
-                    )
-
-                self._reencode_to_h264(job.output_path)
-
-                job.status = JobStatus.COMPLETED
-                job.completed_at = time.time()
-                job.progress = 100.0
-                return True
-
-            except Exception as e:
-                # Release handles before deleting the partial output.
-                if cap is not None:
-                    cap.release()
-                if out is not None:
-                    out.release()
-                return self._fail_job(
-                    job,
-                    e,
-                    "Processing error",
-                    cleanup_paths=(
-                        job.output_path,
-                        job.output_path.replace('.mp4', '_h264.mp4'),
-                    ),
-                )
-
-    def _fail_job(
-        self,
-        job: "ProcessingJob",
-        error: Exception,
-        message: str,
-        cleanup_paths: tuple[str, ...] = (),
-    ) -> bool:
-        """Mark a job failed, preserve the error, and remove partial files."""
+    def _fail_job(self, job: "ProcessingJob", error: Exception, message: str) -> bool:
+        """Record why a job stopped and remove what it wrote."""
+        job.completed_at = time.time()
+        if isinstance(error, JobCancelled):
+            job.status = JobStatus.CANCELLED
+            _remove_paths(
+                str(self.preview_dir / f"{job.job_id}_input.jpg"),
+                str(self.preview_dir / f"{job.job_id}_output.jpg"),
+            )
+            return False
         job.status = JobStatus.FAILED
         job.error = str(error)
-        job.completed_at = time.time()
-        print(f"{message} for job {job.job_id}: {error}")
-        import traceback
-        traceback.print_exc()
-        _remove_paths(*cleanup_paths)
+        logger.error("%s for job %s", message, job.job_id, exc_info=error)
         return False
 
     def get_job(self, job_id: str) -> Optional[ProcessingJob]:
@@ -441,7 +411,7 @@ class VideoProcessor:
 
         to_remove = []
         for job_id, job in self.jobs.items():
-            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+            if job.status in _FINISHED:
                 if job.completed_at and (now - job.completed_at) > max_age_seconds:
                     to_remove.append(job_id)
 

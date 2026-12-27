@@ -10,6 +10,7 @@ python cli.py --list-models
 
 import argparse
 import os
+import signal
 import shutil
 import sys
 import threading
@@ -93,6 +94,13 @@ def run_with_progress(label: str, job, run: Callable[[], bool], percent: Callabl
     """Run a job in a thread and show its progress. Ctrl+C stops it cleanly."""
     outcome = [False]
     done = threading.Event()
+    interrupted = threading.Event()
+
+    def stop(*_) -> None:
+        # A second Ctrl+C exits at once.
+        signal.signal(signal.SIGINT, previous)
+        interrupted.set()
+        job.cancel_requested = True
 
     def work() -> None:
         try:
@@ -103,18 +111,20 @@ def run_with_progress(label: str, job, run: Callable[[], bool], percent: Callabl
     columns = (TextColumn("{task.description}"), BarColumn(), TaskProgressColumn(), TimeRemainingColumn())
     with Progress(*columns, console=console) as progress:
         task = progress.add_task(label, total=100)
-        threading.Thread(target=work, daemon=True).start()
+        # A handler rather than `except KeyboardInterrupt`, which could be raised
+        # before the `try` is reached and leave a half-written file behind.
+        previous = signal.signal(signal.SIGINT, stop)
         try:
-            # Not Thread.join(): interrupted by Ctrl+C, Python 3.12 takes the thread
-            # for finished and would exit while it still renders.
+            threading.Thread(target=work, daemon=True).start()
             while not done.wait(0.2):
+                if interrupted.is_set():
+                    progress.update(task, description="Stopping when the model returns")
                 progress.update(task, completed=percent())
             progress.update(task, completed=percent())
-        except KeyboardInterrupt:
-            job.cancel_requested = True
-            progress.update(task, description="Stopping when the model returns")
-            done.wait()
-            raise
+        finally:
+            signal.signal(signal.SIGINT, previous)
+    if interrupted.is_set():
+        raise KeyboardInterrupt
     if not outcome[0]:
         console.print(f"[red]{job.error or 'Stopped'}[/red]")
     return outcome[0]

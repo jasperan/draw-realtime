@@ -1,26 +1,31 @@
 [project]
 name = "draw-realtime"
-version = "0.1.0"
+version = "1.0.0"
+description = "Draw, film or drop in a clip and watch a diffusion model redraw it on your own GPU"
+readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
-    "torch>=2.1.0",
-    "torchvision>=0.16.0",
-    "xformers",
-    "diffusers==0.24.0",
-    "transformers==4.36.0",
-    "accelerate==0.25.0",
-    "huggingface_hub==0.20.3",
+    "torch>=2.6,<2.7",
+    "torchvision>=0.21,<0.22",
+    "xformers==0.0.29.post3",
+    "diffusers>=0.37,<0.44",
+    "transformers>=5,<6",
+    "accelerate>=1.0",
+    "peft>=0.17",
+    "bitsandbytes>=0.45",
+    "safetensors",
     "fastapi>=0.100.0",
     "uvicorn[standard]>=0.23.0",
     "python-multipart",
     "websockets",
     "pydantic>=2.0.0",
-    "markdown2",
     "opencv-python-headless",
     "Pillow",
     "numpy<2",
     "fire",
-    "omegaconf"
+    "omegaconf",
+    "rich"
 ]
 
 [dependency-groups]
@@ -40,8 +45,8 @@ dev = [
 testpaths = ["tests"]
 
 [tool.ruff]
-# README's conda runtime is Python 3.10; requires-python above only gates the uv dev env.
-target-version = "py310"
+target-version = "py312"
+line-length = 110
 # Vendored library, optional submodule, and gitignored exploratory GPU scripts.
 extend-exclude = ["StreamDiffusion", "MonarchRT", "scripts"]
 
@@ -58,3 +63,5 @@ explicit = true
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu124" }
+torchvision = { index = "pytorch-cu124" }
+xformers = { index = "pytorch-cu124" }

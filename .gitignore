@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!frontend/src/lib/
 lib64/
 parts/
 sdist/
@@ -208,6 +209,7 @@ benchmark_results.json
 videos/
 !videos/.gitkeep
 *.mp4
+!docs/media/*.mp4
 *.avi
 *.mov
 *.mkv
@@ -249,12 +251,6 @@ dogfood-output/
 # Thumbnails (generated)
 thumbnails/
 
-# Test scripts (development only)
-scripts/
-!scripts/
-scripts/*
-!scripts/verify.sh
-
 # Test pipelines
 test_pipelines/
 
@@ -268,9 +264,13 @@ SKILLS_EXECUTION_SUMMARY.md
 docs/plans/
 docs/*.md
 !docs/README.md
+!docs/ENGINE.md
 *_FEATURES.md
 *_ENHANCEMENTS.md
 *_REPORT.md
 
 # Generated content (local only)
 content/
+
+# Cloned by hand, see README
+MonarchRT/

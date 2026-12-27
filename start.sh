@@ -1,49 +1,15 @@
-#!/bin/bash
-# StreamDiffusion Real-Time Demo Launcher
+#!/usr/bin/env bash
+# Start the server, installing and building whatever is missing or out of date.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
-set -e
+uv sync --no-dev --inexact --quiet
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
-
-# Colors
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m'
-
-echo -e "${GREEN}StreamDiffusion Real-Time Demo${NC}"
-echo "================================"
-
-# Check conda environment
-if [[ -z "${CONDA_PREFIX}" ]] || [[ "${CONDA_DEFAULT_ENV}" != "streamdiffusion" ]]; then
-    echo -e "${YELLOW}Activating streamdiffusion environment...${NC}"
-    source ~/miniconda3/etc/profile.d/conda.sh
-    conda activate streamdiffusion
+built=frontend/build/index.html
+if [[ ! -f "$built" ]] || [[ -n "$(find frontend/src frontend/index.html frontend/package-lock.json -newer "$built" -print -quit)" ]]; then
+    [[ -d frontend/node_modules ]] || npm ci --prefix frontend
+    npm run build --prefix frontend
 fi
 
-# Create directories if needed
-mkdir -p videos engines
-
-# Check if frontend is built
-if [ ! -d "frontend/build" ]; then
-    echo -e "${YELLOW}Frontend not built. Building now...${NC}"
-    cd frontend
-    if [ ! -d "node_modules" ]; then
-        npm install
-    fi
-    npm run build
-    cd ..
-fi
-
-echo ""
-echo -e "${GREEN}Starting server...${NC}"
-echo -e "URL: ${GREEN}http://localhost:7860${NC}"
-echo ""
-echo "First run will download models and compile TensorRT engines."
-echo "This may take 5-10 minutes. Subsequent runs will be instant."
-echo ""
-echo "Press Ctrl+C to stop"
-echo ""
-
-python -m app.main
+echo "http://${HOST:-localhost}:${PORT:-7860}"
+exec .venv/bin/python -m app.main

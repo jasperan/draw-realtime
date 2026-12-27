@@ -6,6 +6,9 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# The project's own environment has the right versions of everything below.
+[[ -x .venv/bin/python3 ]] && PATH="$ROOT_DIR/.venv/bin:$PATH"
+
 STRICT="${VERIFY_STRICT:-0}"
 SECURITY_STRICT="${VERIFY_SECURITY_STRICT:-0}"
 FAILURES=0
@@ -62,22 +65,24 @@ has_command() {
     command -v "$1" >/dev/null 2>&1
 }
 
-run_check "python compileall" python3 -m compileall app tests
+run_check "python compileall" python3 -m compileall -q app tests cli.py
 
 if python3 -m pytest --version >/dev/null 2>&1; then
     run_check "pytest" python3 -m pytest tests
 else
-    skip_check "pytest" "pytest is not installed; install requirements-dev.txt"
+    skip_check "pytest" "pytest is not installed; run uv sync"
 fi
 
 if python3 -m ruff --version >/dev/null 2>&1; then
     run_check "ruff lint" python3 -m ruff check
+    run_check "ruff format" python3 -m ruff format --check app cli.py tests
 else
     skip_check "ruff lint" "ruff is not installed; install requirements-dev.txt"
 fi
 
 if has_command npm; then
     if [[ -d frontend/node_modules ]]; then
+        run_check "frontend types" npm run check --prefix frontend
         run_check "frontend build" npm run build --prefix frontend
     else
         skip_check "frontend build" "frontend/node_modules is missing; run npm ci --prefix frontend"

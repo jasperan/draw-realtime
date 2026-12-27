@@ -1,3 +1,6 @@
+# The screen-capture demo server used in this guide, not the draw-realtime app.
+# Build from the repository root:
+#   docker build -f docs/kubernetes/Dockerfile .
 FROM python:3.10-slim
 # Set the working directory in the container
 WORKDIR /app

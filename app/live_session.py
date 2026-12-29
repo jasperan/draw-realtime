@@ -182,14 +182,17 @@ class LiveSession:
             frame, self._frame = self._frame, None
             problem = None
             try:
-                if checked_model != settings.model or (frame and not _is_loaded(settings.model)):
+                if frame is not None or checked_model != settings.model:
                     if gpu_lock.holder in (None, LIVE) and not _is_loaded(settings.model):
                         await self._send_status("loading", model=self._model_name)
-                    await asyncio.to_thread(_with_live_engine, settings.model, lambda engine: None)
-                    checked_model = settings.model
                 if frame is not None:
+                    # Loads the model too. Loading it in a separate hold would let a
+                    # canvas on another model swap it out before this frame is drawn.
                     jpeg, gpu_ms = await asyncio.to_thread(_render_jpeg, settings, frame[1])
                     await self._socket.send_bytes(_RESULT_HEADER.pack(frame[0], gpu_ms) + jpeg)
+                elif checked_model != settings.model:
+                    await asyncio.to_thread(_with_live_engine, settings.model, lambda engine: None)
+                checked_model = settings.model
                 await self._send_ready_or_busy()
             except GpuBusy as e:
                 if e.holder not in (None, LIVE):

@@ -15,10 +15,11 @@ import json
 import os
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from math import ceil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Literal
 from PIL import Image
 
 # Loading 4-bit weights leaves holes in the memory that rendering cannot use
@@ -26,6 +27,8 @@ from PIL import Image
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
+from huggingface_hub import constants as hub_constants
+from huggingface_hub import snapshot_download
 from safetensors import safe_open
 from safetensors.torch import load_file
 
@@ -48,6 +51,7 @@ from app.config import (
     DEFAULT_NEGATIVE_PROMPT,
     config,
 )
+from app.gpu import gpu_lock
 from app.live import clip_grid
 from app.live_engine import LiveEngine
 
@@ -84,6 +88,28 @@ def _load_file_threaded(path: str, device: str) -> Dict[str, torch.Tensor]:
     with safe_open(path, "pt", device=device) as f, ThreadPoolExecutor(8) as pool:
         names = list(f.keys())
         return dict(zip(names, pool.map(f.get_tensor, names)))
+
+
+@contextmanager
+def _hub(offline: bool):
+    """Whether Hugging Face libraries may use the network, for the duration of a load."""
+    before = hub_constants.HF_HUB_OFFLINE
+    hub_constants.HF_HUB_OFFLINE = before or offline
+    try:
+        yield
+    finally:
+        hub_constants.HF_HUB_OFFLINE = before
+
+
+def _download_fp16(model_id: str) -> None:
+    """Fetch what `_cached_fp16_pipe` reads, half the size of the default files."""
+    snapshot_download(
+        model_id,
+        allow_patterns=["*.json", "*.txt", "unet/*.fp16.safetensors", "text_encoder/*.fp16.safetensors"],
+    )
+    snapshot_download(
+        "madebyollin/taesd", allow_patterns=["config.json", "diffusion_pytorch_model.safetensors"]
+    )
 
 
 def _cached_fp16_pipe(model_id: str, device: str):
@@ -159,6 +185,8 @@ class Pipeline:
         self.monarchrt_pipe: Optional[Any] = None  # For MonarchRT pipeline
         self._flux_prompt: Optional[tuple[str, torch.Tensor]] = None
         self.live_engine: Optional[LiveEngine] = None  # Set while a live-capable model is loaded
+        # A live model kept on the GPU next to the loaded one: key, stream, engine
+        self._parked: Optional[tuple[str, StreamDiffusionWrapper, LiveEngine]] = None
         self.load_error: Optional[str] = None  # Why the last load_model() failed
         self.current_prompt = DEFAULT_PROMPT
         self.current_negative_prompt = DEFAULT_NEGATIVE_PROMPT
@@ -186,9 +214,37 @@ class Pipeline:
             print(f"Cannot load {model_key}: {self.load_error}")
             return False
 
-        self._cleanup()
-        print(f"Loading {model_config.name}")
+        returning = self._parked if self._parked and self._parked[0] == model_key else None
+        if returning:
+            self._parked = None
+        self._cleanup(park_for=model_config)
+        if returning:
+            _, self.stream, self.live_engine = returning
+            self._streamdiffusion_set_prompt(self.current_prompt)
+            self._loaded(model_key)
+            return True
 
+        print(f"Loading {model_config.name}")
+        # Files that are on this disk need no network, which may be slow or silent.
+        # Missing ones fail quickly here and are then looked up online.
+        offline = True
+        while (outcome := self._try_load(model_config, offline)) != "loaded":
+            if outcome == "no memory" and self._parked:
+                self.unpark()
+            elif outcome == "failed" and offline and not hub_constants.HF_HUB_OFFLINE:
+                offline = False
+            else:
+                return False
+        self._loaded(model_key)
+        return True
+
+    def _loaded(self, model_key: str) -> None:
+        self.load_error = None
+        self.current_model_key = model_key
+        self.current_pipeline_type = MODELS[model_key].pipeline_type
+        print(f"{MODELS[model_key].name} loaded")
+
+    def _try_load(self, model_config, offline: bool) -> Literal["loaded", "no memory", "failed"]:
         loaders = {
             "streamdiffusion": self._load_streamdiffusion_model,
             "streamdiffusion-quantized": self._load_quantized_model,
@@ -199,42 +255,75 @@ class Pipeline:
             "monarchrt": self._load_monarchrt_model,
         }
         try:
-            loaders[model_config.pipeline_type](model_config)
+            with _hub(offline):
+                loaders[model_config.pipeline_type](model_config)
+            return "loaded"
         # The vendored StreamDiffusion wrapper calls exit() when a download fails.
         except (Exception, SystemExit) as e:
             traceback.print_exc()
             reason = str(e) if isinstance(e, Exception) else ""
             self.load_error = reason.splitlines()[0] if reason else "The weights could not be loaded"
             self._cleanup()
+            return "no memory" if isinstance(e, torch.cuda.OutOfMemoryError) else "failed"
+
+    def live_engine_for(self, model_key: str) -> Optional[LiveEngine]:
+        """The engine of a live model that is on the GPU, loaded or parked."""
+        if model_key == self.current_model_key:
+            return self.live_engine
+        if self._parked and self._parked[0] == model_key:
+            return self._parked[2]
+        return None
+
+    def unpark(self) -> None:
+        """Free the memory of the parked model."""
+        if self._parked is None:
+            return
+        key, stream, _ = self._parked
+        del _
+        self._parked = None
+        print(f"{MODELS[key].name} leaves the GPU, there is no room for two models")
+        self._dispose_stream(stream)
+        del stream
+        self._free_memory()
+
+    def _fits_beside(self, model_config) -> bool:
+        """Whether there is room for a model next to what is on the GPU now."""
+        if model_config.vram_gb is None or not torch.cuda.is_available():
             return False
+        unused = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        return torch.cuda.mem_get_info()[0] + unused >= model_config.vram_gb * 1024**3
 
-        self.current_model_key = model_key
-        self.current_pipeline_type = model_config.pipeline_type
-        print(f"{model_config.name} loaded")
-        return True
+    def _cleanup(self, park_for=None):
+        """Free the GPU of the loaded model, before `park_for` is loaded.
 
-    def _cleanup(self):
-        """Clean up any loaded models and free GPU memory."""
+        A live model stays if the next one fits beside it. The canvas can then go on
+        while the other model works, and coming back to it takes no time.
+        """
+        if park_for is not None and self.live_engine is not None:
+            live = (self.current_model_key, self.stream, self.live_engine)
+            if self._fits_beside(park_for):
+                self.unpark()
+                self._parked = live
+                self.stream = None
+            del live
         self.current_model_key = None
         self.current_pipeline_type = None
         self.live_engine = None
         self._flux_prompt = None
-        disposers = {
-            "stream": self._dispose_stream,
-            "diffusers_pipe": self._dispose_diffusers_like,
-            "flux_pipe": self._dispose_diffusers_like,
-            "monarchrt_pipe": self._dispose_monarchrt,
-        }
-        for attr, dispose in disposers.items():
-            pipe = getattr(self, attr, None)
-            if pipe is None:
-                continue
-            try:
-                dispose(pipe)
-            except Exception:
-                pass
-            setattr(self, attr, None)
+        for attr, dispose in (("stream", self._dispose_stream), ("monarchrt_pipe", self._dispose_monarchrt)):
+            if getattr(self, attr) is not None:
+                with suppress(Exception):
+                    dispose(getattr(self, attr))
+        # Swapping two live models leaves nothing behind. A load that failed may have.
+        drops = any((self.stream, self.diffusers_pipe, self.flux_pipe, self.monarchrt_pipe))
+        self.stream = self.diffusers_pipe = self.flux_pipe = self.monarchrt_pipe = None
+        if drops or park_for is None:
+            self._free_memory()
+        if park_for is not None and self._parked is not None and not self._fits_beside(park_for):
+            self.unpark()
 
+    @staticmethod
+    def _free_memory():
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -244,14 +333,6 @@ class Pipeline:
         # StreamDiffusion may hold internal references.
         if hasattr(stream, "stream") and stream.stream is not None:
             del stream.stream
-
-    @staticmethod
-    def _dispose_diffusers_like(pipe):
-        # Move components to CPU so GPU VRAM is released on del.
-        if hasattr(pipe, "components"):
-            for component in pipe.components.values():
-                if hasattr(component, "to"):
-                    component.to("cpu")
 
     @staticmethod
     def _dispose_monarchrt(pipe):
@@ -479,6 +560,9 @@ class Pipeline:
             and acceleration != "tensorrt"  # Untested with its compiler
         ):
             pipe = _cached_fp16_pipe(model_id, self.device)
+            if pipe is None and not hub_constants.HF_HUB_OFFLINE:
+                _download_fp16(model_id)
+                pipe = _cached_fp16_pipe(model_id, self.device)
         if pipe is None:
             return StreamDiffusionWrapper(**kwargs)
 
@@ -585,6 +669,18 @@ class Pipeline:
 
     def predict(self, image: Image.Image) -> Image.Image:
         """Redraw one frame with the loaded model. Raises when the model fails."""
+        try:
+            return self._predict(image)
+        except torch.cuda.OutOfMemoryError:
+            if self._parked is None:
+                raise
+        self.unpark()  # The clip matters more than an undisturbed canvas
+        return self._predict(image)
+
+    # The vendored wrapper turns gradients off, but only in the thread that imports it.
+    # With them on, FLUX's text encoder keeps GBs of intermediate results per prompt.
+    @torch.no_grad()
+    def _predict(self, image: Image.Image) -> Image.Image:
         if self.stream is not None:
             return self.stream(image=self.stream.preprocess_image(image))
 
@@ -600,6 +696,7 @@ class Pipeline:
                 height=size[1],
                 guidance_scale=model.guidance_scale,
                 num_inference_steps=model.num_inference_steps,
+                callback_on_step_end=self._between_steps,
                 **shared,
             ).images[0]
         if self.diffusers_pipe is not None:
@@ -613,6 +710,12 @@ class Pipeline:
                 **shared,
             ).images[0]
         raise RuntimeError(self.load_error or "No model is loaded")
+
+    @staticmethod
+    def _between_steps(_pipe, _step, _timestep, _tensors) -> dict:
+        """A FLUX frame takes seconds. Let the live canvas in more often than that."""
+        gpu_lock.pause()
+        return {}
 
     def _frame_generator(self) -> torch.Generator:
         return torch.Generator(self.device).manual_seed(_FRAME_SEED)

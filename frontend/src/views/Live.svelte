@@ -576,7 +576,7 @@
       case 'connecting':
         return 'Connecting to the server';
       case 'loading':
-        return `Loading ${status.model}. The first time, this downloads about 5 GB`;
+        return `Loading ${status.model}. The first time, this downloads about 2.5 GB`;
       case 'busy':
         return `${JOBS[status.doing]} is rendering. The canvas goes on when it is done`;
       case 'error':

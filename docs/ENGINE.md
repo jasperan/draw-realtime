@@ -63,6 +63,6 @@ The server renders the newest frame it has and drops the ones before it. A clien
 
 The server repeats its last status every five seconds. If a client waits for a picture and hears nothing for 15 seconds, the connection is gone, even if nobody closed it, and the page opens a new one.
 
-While a clip renders with the model the canvas uses, the two take turns: the canvas gets the GPU between two frames of the clip. With any other model the canvas is told `busy` until the job is done.
+While a clip or five styles render, the canvas takes turns with them: it gets the GPU between two frames, and with FLUX between two steps of a frame. If the job uses another model, the canvas model stays on the GPU next to it. Where the two do not fit, the canvas is told `busy` until the job is done.
 
 The socket checks `Host` and `Origin` like the rest of the API, so another web page cannot open it from your browser.

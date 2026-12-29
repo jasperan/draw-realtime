@@ -1,13 +1,18 @@
 """Tests for app/pipeline.py - model switching logic (all GPU ops mocked)."""
 
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 import numpy as np
 import pytest
 import torch
+from huggingface_hub import constants as hub_constants
 from PIL import Image
 
 # conftest.py already mocks sys.modules for utils.wrapper and streamdiffusion
+from app.config import MODELS
+from app.pipeline import Pipeline
 
 
 # ---------------------------------------------------------------------------
@@ -32,6 +37,8 @@ def _make_bare_pipeline():
     p.current_negative_prompt = "bad"
     p.load_error = None
     p._flux_prompt = None
+    p.live_engine = None
+    p._parked = None
     return p
 
 
@@ -165,3 +172,140 @@ class TestPipelineCleanup:
             assert p.stream is None
             assert p.diffusers_pipe is None
             assert p.flux_pipe is None
+
+
+# ---------------------------------------------------------------------------
+# A live model next to a job's model, and where weights come from
+# ---------------------------------------------------------------------------
+
+
+class _Gpu:
+    """Loads pretend models of a few GB onto a pretend GPU."""
+
+    def __init__(self, monkeypatch, pipeline, room_gb):
+        self.pipeline, self.room, self.loads, self.on_gpu = pipeline, room_gb, [], {}
+        self.cached = set(MODELS)
+        monkeypatch.setattr("app.pipeline.unavailable_reason", lambda key: None)
+        monkeypatch.setattr(
+            Pipeline, "_fits_beside", lambda _self, model: self.free() >= (model.vram_gb or 99)
+        )
+        monkeypatch.setattr(
+            Pipeline, "_dispose_stream", staticmethod(lambda stream: self.on_gpu.pop(stream.key))
+        )
+        monkeypatch.setattr(Pipeline, "_streamdiffusion_set_prompt", lambda _self, prompt: None)
+        monkeypatch.setattr(pipeline, "_load_streamdiffusion_model", self._live, raising=False)
+        monkeypatch.setattr(pipeline, "_load_flux_4bit_model", self._flux, raising=False)
+
+    def free(self):
+        return self.room - sum(self.on_gpu.values())
+
+    def _load(self, model, size):
+        key = next(key for key, value in MODELS.items() if value is model)
+        self.loads.append((key, "cache" if hub_constants.HF_HUB_OFFLINE else "online"))
+        if key not in self.cached and hub_constants.HF_HUB_OFFLINE:
+            raise OSError("not in the cache")
+        if self.free() < size:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return key
+
+    def _live(self, model):
+        key = self._load(model, 3)
+        self.on_gpu[key] = 3
+        self.pipeline.stream = SimpleNamespace(key=key)
+        self.pipeline.live_engine = f"engine of {key}"
+
+    def _flux(self, model):
+        self._load(model, self.flux_needs)
+        self.pipeline.flux_pipe = object()
+
+    flux_needs = 7
+
+
+@pytest.fixture
+def pipeline(monkeypatch):
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
+    return _make_bare_pipeline()
+
+
+def test_live_model_stays_next_to_a_model_that_fits(monkeypatch, pipeline):
+    gpu = _Gpu(monkeypatch, pipeline, room_gb=12)
+    pipeline.load_model("sd-turbo")
+
+    assert pipeline.load_model("flux-klein-4bit")
+    assert pipeline.get_current_model() == "flux-klein-4bit"
+    assert pipeline.live_engine is None
+    assert pipeline.live_engine_for("sd-turbo") == "engine of sd-turbo"
+    assert pipeline.live_engine_for("sd15-lcm") is None
+
+    assert pipeline.load_model("sd-turbo")
+    assert pipeline.live_engine == "engine of sd-turbo"
+    assert pipeline.flux_pipe is None and pipeline._parked is None
+    assert [key for key, _ in gpu.loads] == ["sd-turbo", "flux-klein-4bit"]
+
+
+def test_live_model_makes_room_when_both_do_not_fit(monkeypatch, pipeline):
+    gpu = _Gpu(monkeypatch, pipeline, room_gb=8)
+    pipeline.load_model("sd-turbo")
+
+    assert pipeline.load_model("flux-klein-4bit")
+    assert pipeline.live_engine_for("sd-turbo") is None
+    assert gpu.on_gpu == {}
+
+
+def test_live_model_makes_room_when_the_estimate_was_wrong(monkeypatch, pipeline):
+    gpu = _Gpu(monkeypatch, pipeline, room_gb=12)
+    gpu.flux_needs = 11
+    pipeline.load_model("sd-turbo")
+
+    assert pipeline.load_model("flux-klein-4bit")
+    assert pipeline.live_engine_for("sd-turbo") is None
+    assert gpu.loads[1:] == [("flux-klein-4bit", "cache")] * 2
+
+
+def test_a_frame_that_runs_out_of_memory_is_rendered_without_the_live_model(monkeypatch, pipeline):
+    gpu = _Gpu(monkeypatch, pipeline, room_gb=12)
+    pipeline.load_model("sd-turbo")
+    pipeline.load_model("flux-klein-4bit")
+
+    def predict(image):
+        if gpu.on_gpu:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return image
+
+    monkeypatch.setattr(pipeline, "_predict", predict, raising=False)
+    assert pipeline.predict("frame") == "frame"
+
+    monkeypatch.setattr(gpu, "on_gpu", {"something else": 1})
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        pipeline.predict("frame")
+
+
+def test_network_is_only_used_for_what_is_not_on_this_disk(monkeypatch, pipeline):
+    gpu = _Gpu(monkeypatch, pipeline, room_gb=12)
+    pipeline.load_model("sd-turbo")
+    assert gpu.loads == [("sd-turbo", "cache")]
+
+    gpu.cached.remove("sd15-lcm")
+    assert pipeline.load_model("sd15-lcm")
+    assert gpu.loads[1:] == [("sd15-lcm", "cache"), ("sd15-lcm", "online")]
+    assert pipeline.load_error is None
+    assert hub_constants.HF_HUB_OFFLINE is False
+
+
+def test_a_model_that_cannot_load_gives_up_after_the_network(monkeypatch, pipeline):
+    gpu = _Gpu(monkeypatch, pipeline, room_gb=5)
+    assert not pipeline.load_model("flux-klein-4bit")
+    assert "out of memory" in pipeline.load_error
+    assert gpu.loads == [("flux-klein-4bit", "cache")]
+
+
+def test_flux_keeps_no_gradients_in_a_worker_thread(pipeline):
+    weights = torch.ones(2, requires_grad=True)
+    pipeline.current_model_key = "flux-klein-4bit"
+    pipeline.flux_pipe = MagicMock()
+    pipeline.flux_pipe.encode_prompt.side_effect = lambda prompt: (weights * 2, None)
+
+    with ThreadPoolExecutor(1) as worker:
+        worker.submit(pipeline.predict, Image.new("RGB", (64, 64))).result()
+
+    assert not pipeline.flux_pipe.call_args.kwargs["prompt_embeds"].requires_grad

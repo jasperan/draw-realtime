@@ -115,11 +115,17 @@ function anyOp(random, sheet) {
 function assertFresh(drawing, step) {
   const fresh = new Drawing(drawing.size, drawing.paper);
   fresh.load(drawing.ops, drawing.paper);
+  fresh.finish();
+  drawing.finish();
   assert.deepEqual(drawing.layer.content, fresh.layer.content, `after ${step} with ${drawing.ops.length} operations`);
 }
 
-for (const seed of [1, 2, 3]) {
-  test(`every way back shows the sheet as if painted from scratch, session ${seed}`, () => {
+for (const [seed, interrupted] of [[1], [2], [3], [4, true], [5, true]]) {
+  const pace = interrupted ? ', repaints interrupted' : '';
+  test(`every way back shows the sheet as if painted from scratch, session ${seed}${pace}`, (t) => {
+    // Every operation takes too long, so a repaint only goes on when something needs it.
+    let now = 0;
+    if (interrupted) t.mock.method(performance, 'now', () => (now += 1000));
     const random = randomly(seed);
     const drawing = new Drawing(SQUARE, '#ffffff');
     for (let i = 0; i < 260; i++) drawing.commit(anyOp(random, drawing.size));
@@ -136,6 +142,16 @@ for (const seed of [1, 2, 3]) {
       } else if (action < 0.85) {
         step = `${times} new operations`;
         for (let k = 0; k < times; k++) drawing.commit(anyOp(random, drawing.size));
+      } else if (action < 0.88) {
+        step = 'another drawing on another shape';
+        const { size } = drawing;
+        drawing.resize(size === SQUARE ? WIDE : SQUARE);
+        let other = size;
+        drawing.load(drawing.ops.slice(0, 40), '#ffffff', () => {
+          const current = drawing.size;
+          drawing.resize(other);
+          other = current;
+        });
       } else if (action < 0.95) {
         step = 'another shape';
         drawing.resize(random() < 0.5 ? SQUARE : WIDE);
@@ -167,4 +183,20 @@ test('undo repaints only what came after the nearest picture of the sheet', () =
     most = Math.max(most, painted);
   }
   assert.ok(most < 50, `one undo repainted ${most} operations`);
+});
+
+test('a shape that was shown before, and a stored picture, need no painting', () => {
+  const random = randomly(5);
+  const drawing = new Drawing(SQUARE, '#ffffff');
+  for (let i = 0; i < 95; i++) drawing.commit(anyOp(random, SQUARE));
+  const reopened = new Drawing(SQUARE, '#ffffff');
+  const picture = { count: 95, image: Object.assign(new Canvas(), { width: 64, height: 64, content: drawing.layer.content }) };
+  drawing.resize(WIDE);
+  drawing.finish();
+
+  drawing.paint = reopened.paint = () => assert.fail('painted an operation');
+  drawing.resize(SQUARE);
+  drawing.park()();
+  reopened.load(drawing.ops, '#ffffff', undefined, picture);
+  assert.deepEqual(reopened.layer.content, drawing.layer.content);
 });

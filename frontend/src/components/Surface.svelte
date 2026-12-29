@@ -20,6 +20,8 @@
   let host: HTMLDivElement;
   let ring = $state<{ x: number; y: number; width: number } | null>(null);
   let active: Op | null = null;
+  /** The points of `active`, while they are being added. */
+  let trail: number[] = [];
   let startedAt = 0;
 
   const strokes = $derived(tool === 'brush' || tool === 'eraser');
@@ -51,13 +53,13 @@
     host.setPointerCapture(event.pointerId);
     drawing.hold();
     startedAt = event.timeStamp;
-    const point = [x, y, pressure(event), 0];
+    trail = [x, y, pressure(event), 0];
     if (strokes) {
-      active = { kind: 'stroke', color, size: brushSize, erase: tool === 'eraser', points: point };
+      active = { kind: 'stroke', color, size: brushSize, erase: tool === 'eraser', points: trail };
       drawing.extendStroke(active, 0);
       onchange(false);
     } else if (tool === 'cutout') {
-      active = { kind: 'cutout', color, points: point };
+      active = { kind: 'cutout', color, points: trail };
     } else {
       active = { kind: tool as 'rect' | 'ellipse', color, x0: x, y0: y, x1: x, y1: y };
     }
@@ -77,11 +79,11 @@
     };
     if (!active) return;
     if (active.kind === 'stroke' || active.kind === 'cutout') {
-      const from = active.points.length / 4;
+      const from = trail.length / 4;
       const samples = event.getCoalescedEvents?.() ?? [];
       for (const sample of samples.length ? samples : [event]) {
         const { x, y } = locate(sample);
-        active.points.push(x, y, pressure(sample), sample.timeStamp - startedAt);
+        trail.push(x, y, pressure(sample), sample.timeStamp - startedAt);
       }
       if (active.kind === 'stroke') drawing.extendStroke(active, from);
       else drawing.preview(active);

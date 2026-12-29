@@ -12,7 +12,8 @@ import pytest
 import torch
 from PIL import Image, ImageDraw
 
-from app.live import LiveEngine, LiveParams, clip_grid, fit_size, output_size, timesteps_for
+from app.live import LiveParams, clip_grid, fit_size, output_size, timesteps_for
+from app.live_engine import LiveEngine
 
 FRAME_ID = struct.Struct("<I")
 
@@ -279,7 +280,7 @@ def test_every_failing_frame_is_answered_and_the_session_goes_on(socket):
 
 
 def test_says_busy_while_a_clip_holds_the_model_then_catches_up(socket):
-    from app.pipeline import gpu_lock
+    from app.gpu import gpu_lock
 
     _status(socket, "ready")
     with gpu_lock.hold("clip"):
@@ -289,7 +290,7 @@ def test_says_busy_while_a_clip_holds_the_model_then_catches_up(socket):
 
 
 def test_a_waiting_canvas_hears_when_a_clip_starts_and_ends(socket):
-    from app.pipeline import gpu_lock
+    from app.gpu import gpu_lock
 
     _status(socket, "ready")
     with gpu_lock.hold("styles"):

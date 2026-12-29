@@ -28,8 +28,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import ValidationError
 
 from app.config import DEFAULT_MODEL, MODELS
+from app.gpu import GpuBusy, get_pipeline, gpu_lock, loaded_pipeline
 from app.live import LiveParams, fit_size
-from app.pipeline import GpuBusy, get_pipeline, gpu_lock, loaded_pipeline
 
 logger = logging.getLogger(__name__)
 

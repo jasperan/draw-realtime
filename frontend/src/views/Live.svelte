@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import type { Attachment } from 'svelte/attachments';
   import {
     Brush,
     Camera,
@@ -129,7 +130,6 @@
   const paper = $derived(revision >= 0 ? drawing.paper : '');
 
   let renderCanvas: HTMLCanvasElement;
-  let sourceCanvas = $state<HTMLCanvasElement>();
   let stream: LiveStream;
   let dirty = true;
   let wake = Promise.withResolvers<void>();
@@ -208,6 +208,21 @@
     drawCover(ctx, video, video.videoWidth, video.videoHeight, ctx.canvas.width, ctx.canvas.height, mirror);
   }
 
+  /** Show a source as it plays, without painting it. */
+  function showVideo(video: HTMLVideoElement): Attachment {
+    return (host) => {
+      // The app pauses every video on the page when you go to another view. This
+      // one is an input, which a recording still needs there.
+      const resume = () => void video.play();
+      video.addEventListener('pause', resume);
+      host.append(video);
+      return () => {
+        video.removeEventListener('pause', resume);
+        video.remove();
+      };
+    };
+  }
+
   const frameCanvas = makeCanvas(512, 512);
 
   function captureFrame(): Promise<Blob> {
@@ -215,7 +230,20 @@
     frameCanvas.height = size.height;
     drawing.compose(frameCanvas.getContext('2d')!, source ? paintSource : undefined);
     const { promise, resolve, reject } = Promise.withResolvers<Blob>();
-    frameCanvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('No frame'))), 'image/jpeg', 0.95);
+    // Chrome encodes in the idle time between animation frames. A video plays
+    // without asking for any, and encoding then waits for a second or more.
+    let frame = 0;
+    const keepFramesComing = () => (frame = requestAnimationFrame(keepFramesComing));
+    if (source) keepFramesComing();
+    frameCanvas.toBlob(
+      (blob) => {
+        cancelAnimationFrame(frame);
+        if (blob) resolve(blob);
+        else reject(new Error('No frame'));
+      },
+      'image/jpeg',
+      0.95,
+    );
     return promise;
   }
 
@@ -270,10 +298,15 @@
         failures = 0;
         if (!live) setProof(rendered, result.blob);
       } catch {
-        // The status line already says why. Keep the change and try again.
+        // The status line already says why. Keep the change and try again: on
+        // the next connection, or after a while if this one still stands.
         dirty = true;
-        failures++;
-        await new Promise((resolve) => setTimeout(resolve, Math.min(5000, 400 * failures)));
+        const retries = [stream.nextOpen];
+        if (stream.isOpen) {
+          failures++;
+          retries.push(new Promise((resolve) => setTimeout(resolve, Math.min(5000, 400 * failures))));
+        }
+        await Promise.race(retries);
       }
     }
   }
@@ -281,15 +314,6 @@
   onMount(() => {
     const ending = new AbortController();
     stream = new LiveStream((next) => (status = next));
-    let sourceFrame = 0;
-    const paintLoop = () => {
-      sourceFrame = requestAnimationFrame(paintLoop);
-      if (!source || !sourceCanvas) return;
-      sourceCanvas.width = size.width;
-      sourceCanvas.height = size.height;
-      paintSource(sourceCanvas.getContext('2d')!);
-    };
-    paintLoop();
     void restore().then(() => pump(ending.signal));
     // Closing the tab does not wait for the timer.
     const hide = () => document.visibilityState === 'hidden' && save();
@@ -300,7 +324,6 @@
       wake.resolve();
       drawing.finish();
       recording?.stop();
-      cancelAnimationFrame(sourceFrame);
       source?.close();
       stream.close();
       for (const url of Object.values(proofs)) URL.revokeObjectURL(url);
@@ -641,7 +664,13 @@
           onclick={replay}><Play size={16} /></button>
       {/snippet}
       <div class="paper" style:background={paper}></div>
-      {#if source}<canvas bind:this={sourceCanvas} style:opacity={stacked ? overlay : 1}></canvas>{/if}
+      {#if source}
+        <div
+          class={['source', { mirror: source.mirror }]}
+          style:opacity={stacked ? overlay : 1}
+          {@attach showVideo(source.video)}
+        ></div>
+      {/if}
       <Surface
         bind:this={surface}
         {drawing}
@@ -858,9 +887,22 @@
     height: 100%;
   }
 
-  .paper {
+  .paper,
+  .source {
     position: absolute;
     inset: 0;
+  }
+
+  /* Cropped and mirrored like paintSource() does for the frames that are sent. */
+  .source :global(video) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .source.mirror {
+    transform: scaleX(-1);
   }
 
   .waiting {

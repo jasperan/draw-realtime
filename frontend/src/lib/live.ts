@@ -22,6 +22,8 @@ export type LiveStatus =
 export type LiveResult = { image: ImageBitmap; blob: Blob; gpuMs: number; roundTripMs: number };
 
 const RECONNECT_MS = 1500;
+/** The server says something every 5 seconds, also while it is loading or busy. */
+const SILENCE_MS = 15_000;
 const HEADER_BYTES = 8;
 
 /**
@@ -37,6 +39,8 @@ export class LiveStream {
   private sentSettings = '';
   private closed = false;
   private retry = 0;
+  private heardAt = 0;
+  private silence = 0;
 
   constructor(private onStatus: (status: LiveStatus) => void) {
     this.connect();
@@ -55,7 +59,8 @@ export class LiveStream {
       this.sentSettings = text;
       this.socket.send(text);
     }
-    this.sentAt = performance.now();
+    this.sentAt = this.heardAt = performance.now();
+    this.watch(this.socket);
     this.socket.send(new Blob([new Uint32Array([++this.frameId]), frame]));
     return pending.promise;
   }
@@ -63,6 +68,7 @@ export class LiveStream {
   close(): void {
     this.closed = true;
     clearTimeout(this.retry);
+    clearTimeout(this.silence);
     this.socket?.close();
     this.fail('closed');
   }
@@ -73,17 +79,35 @@ export class LiveStream {
     const socket = new WebSocket(`${scheme}://${location.host}/ws/live`);
     socket.binaryType = 'arraybuffer';
     socket.onmessage = (event) => {
+      this.heardAt = performance.now();
       if (typeof event.data === 'string') this.receiveStatus(JSON.parse(event.data));
       else void this.receiveFrame(event.data);
     };
-    socket.onclose = () => {
-      this.sentSettings = '';
-      this.fail('disconnected');
-      if (this.closed) return;
-      this.onStatus({ state: 'connecting' });
-      this.retry = window.setTimeout(() => this.connect(), RECONNECT_MS);
-    };
+    socket.onclose = () => this.reconnect(RECONNECT_MS);
     this.socket = socket;
+  }
+
+  private reconnect(delay: number): void {
+    clearTimeout(this.silence);
+    this.sentSettings = '';
+    this.fail('disconnected');
+    if (this.closed) return;
+    this.onStatus({ state: 'connecting' });
+    this.retry = window.setTimeout(() => this.connect(), delay);
+  }
+
+  /** A network that went away does not close the connection. While a picture is
+   *  due, silence is the only sign of it. */
+  private watch(socket: WebSocket): void {
+    clearTimeout(this.silence);
+    this.silence = window.setTimeout(() => {
+      if (!this.pending) return;
+      if (performance.now() - this.heardAt < SILENCE_MS) return this.watch(socket);
+      // Closing waits for an answer that will not come, so do not wait for it.
+      socket.onclose = socket.onmessage = null;
+      socket.close();
+      this.reconnect(0);
+    }, SILENCE_MS - (performance.now() - this.heardAt));
   }
 
   private receiveStatus(status: LiveStatus): void {

@@ -8,7 +8,9 @@ out. `LiveEngine` runs all denoising steps for a frame before returning it, on
 the U-Net, text encoder and tiny VAE that StreamDiffusion has already loaded.
 """
 
+import logging
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
 
 import numpy as np
 import torch
@@ -18,23 +20,90 @@ from PIL import Image
 from app.config import MEDIUMS
 from app.live import SIZE_STEP, LiveParams, timesteps_for
 
+logger = logging.getLogger(__name__)
+
 _PROMPT_CACHE_SIZE = 32
 # Standard deviation of the pixel noise at grain 1, on the VAE's -1..1 scale.
 _MAX_GRAIN = 0.2
 _LUMA = (0.299, 0.587, 0.114)
 
 
+@contextmanager
+def _recording(graph: torch.cuda.CUDAGraph, device: torch.device, pool):
+    """`torch.cuda.graph`, leaving nothing behind when CUDA rejects the recording.
+
+    PyTorch would keep the recording stream selected, and its allocator and random
+    generator would still believe they are recording: every later empty_cache(),
+    torch.randn(device="cuda") and replay of an older graph would raise.
+    """
+    generator = torch.cuda.default_generators[device.index]
+    state = generator.graphsafe_get_state()
+    generator.graphsafe_set_state(generator.clone_state())  # The recording gets its own.
+    try:
+        with torch.cuda.stream(torch.cuda.current_stream()):
+            # Other threads may use CUDA meanwhile, only this one is recorded.
+            with torch.cuda.graph(graph, pool=pool, capture_error_mode="thread_local"):
+                yield
+    except BaseException:
+        with suppress(RuntimeError):  # Raises if CUDA did accept the recording.
+            torch._C._cuda_endAllocateCurrentStreamToPool(device.index, pool)
+        raise
+    finally:
+        generator.graphsafe_set_state(state)
+
+
+class _UNetGraph:
+    """The U-Net at one latent size, recorded as a CUDA graph.
+
+    Python needs longer to launch the U-Net's kernels than the GPU needs to run
+    them. A replay launches all of them with one call.
+    """
+
+    def __init__(self, unet, pool, noisy: torch.Tensor, embeds: torch.Tensor):
+        # The graph reads its inputs from these addresses on every replay.
+        self._noisy = noisy.clone(memory_format=torch.channels_last)
+        self._timestep = torch.zeros((1,), device=noisy.device, dtype=torch.long)
+        self._embeds = embeds.clone()
+
+        def run() -> torch.Tensor:
+            return unet(self._noisy, self._timestep, encoder_hidden_states=self._embeds, return_dict=False)[0]
+
+        run()  # Whatever is set up on first use must not end up in the recording.
+        self._graph = torch.cuda.CUDAGraph()
+        with _recording(self._graph, noisy.device, pool):
+            self._predicted = run()
+
+    def __call__(self, noisy: torch.Tensor, timestep: int, embeds: torch.Tensor) -> torch.Tensor:
+        """The prediction, valid until any graph of the same pool is replayed."""
+        self._noisy.copy_(noisy)
+        self._timestep.fill_(timestep)
+        self._embeds.copy_(embeds)
+        self._graph.replay()
+        return self._predicted
+
+
 class LiveEngine:
-    """Runs whole-frame img2img on an already loaded StreamDiffusion stream."""
+    """Runs whole-frame img2img on an already loaded StreamDiffusion stream.
+
+    Not thread-safe: callers hold the GPU lock, from whichever thread they are on.
+    Dropping the engine frees its CUDA graphs.
+    """
 
     def __init__(self, stream):
         self._stream = stream
+        if isinstance(stream.unet, torch.nn.Module):
+            # The layout convolutions run fastest in. In place, so it costs no memory.
+            stream.unet.to(memory_format=torch.channels_last)
         self._device = stream.device
         self._dtype = stream.dtype
         self._alphas_cumprod = stream.scheduler.alphas_cumprod.to(self._device, torch.float32)
         self._embeds: OrderedDict[tuple, torch.Tensor] = OrderedDict()
         self._noise: tuple[tuple, torch.Tensor] | None = None
         self._grain: tuple[tuple, torch.Tensor] | None = None
+        # One graph per latent size, None where recording failed. They share one
+        # memory pool, which is safe because they never run at the same time.
+        self._graphs: dict[torch.Size, _UNetGraph | None] = {}
+        self._graph_pool = None
 
     def _encode(self, prompt: str) -> torch.Tensor:
         return self._stream.pipe.encode_prompt(
@@ -106,6 +175,34 @@ class LiveEngine:
             pixels = pixels + params.grain * _MAX_GRAIN * grain
         return pixels.clamp(-1.0, 1.0)
 
+    def _graph_for(self, noisy: torch.Tensor, embeds: torch.Tensor) -> _UNetGraph | None:
+        """The graph for this latent size, recorded on first use."""
+        if not noisy.is_cuda:
+            return None
+        if noisy.shape not in self._graphs:
+            if self._graph_pool is None:
+                self._graph_pool = torch.cuda.graph_pool_handle()
+            try:
+                graph = _UNetGraph(self._stream.unet, self._graph_pool, noisy, embeds)
+            except RuntimeError:
+                logger.warning("No CUDA graph for latents %s", tuple(noisy.shape), exc_info=True)
+                graph = None
+                self._graph_pool = None  # PyTorch refuses a pool whose only graph is gone.
+            self._graphs[noisy.shape] = graph
+        return self._graphs[noisy.shape]
+
+    def _predict(self, noisy: torch.Tensor, timestep: int, embeds: torch.Tensor) -> torch.Tensor:
+        """The noise the U-Net sees in `noisy`. Use it before the next call overwrites it."""
+        graph = self._graph_for(noisy, embeds)
+        if graph is not None:
+            return graph(noisy, timestep, embeds)
+        return self._stream.unet(
+            noisy,
+            torch.full((1,), timestep, device=self._device, dtype=torch.long),
+            encoder_hidden_states=embeds,
+            return_dict=False,
+        )[0]
+
     @torch.inference_mode()
     def render(self, image: Image.Image, params: LiveParams) -> Image.Image:
         """Redraw `image` as `params.prompt`. Width and height must be multiples of 64."""
@@ -124,12 +221,7 @@ class LiveEngine:
             alpha = self._alphas_cumprod[timestep]
             signal, sigma = alpha.sqrt().to(self._dtype), (1 - alpha).sqrt().to(self._dtype)
             noisy = signal * clean + sigma * noise[step]
-            predicted = self._stream.unet(
-                noisy,
-                torch.full((1,), timestep, device=self._device, dtype=torch.long),
-                encoder_hidden_states=embeds,
-                return_dict=False,
-            )[0]
+            predicted = self._predict(noisy, timestep, embeds)
             clean = (noisy - sigma * predicted) / signal
 
         decoded = vae.decode(clean / vae.config.scaling_factor, return_dict=False)[0]

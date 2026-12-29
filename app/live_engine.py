@@ -61,7 +61,7 @@ class _UNetGraph:
 
     def __init__(self, unet, pool, noisy: torch.Tensor, embeds: torch.Tensor):
         # The graph reads its inputs from these addresses on every replay.
-        self._noisy = noisy.clone(memory_format=torch.channels_last)
+        self._noisy = noisy.clone()
         self._timestep = torch.zeros((1,), device=noisy.device, dtype=torch.long)
         self._embeds = embeds.clone()
 
@@ -91,9 +91,6 @@ class LiveEngine:
 
     def __init__(self, stream):
         self._stream = stream
-        if isinstance(stream.unet, torch.nn.Module):
-            # The layout convolutions run fastest in. In place, so it costs no memory.
-            stream.unet.to(memory_format=torch.channels_last)
         self._device = stream.device
         self._dtype = stream.dtype
         self._alphas_cumprod = stream.scheduler.alphas_cumprod.to(self._device, torch.float32)

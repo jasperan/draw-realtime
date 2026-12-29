@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -20,6 +21,9 @@ class ClipInfo(NamedTuple):
     @property
     def seconds(self) -> float:
         return self.frames / self.fps
+
+
+_RESIZERS = 4
 
 
 def open_clip(path: str) -> cv2.VideoCapture:
@@ -57,6 +61,19 @@ def read_frames(path: str) -> Iterator[Image.Image]:
             yield Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     finally:
         cap.release()
+
+
+def read_frames_at(path: str, size: tuple[int, int]) -> Iterator[Image.Image]:
+    """Yield every frame resized. Shrinking a 4K frame takes longer than rendering it,
+    so a few are prepared at once."""
+    with ThreadPoolExecutor(_RESIZERS) as pool:
+        coming = deque()
+        for frame in read_frames(path):
+            coming.append(pool.submit(frame.resize, size, Image.Resampling.LANCZOS))
+            if len(coming) > _RESIZERS:
+                yield coming.popleft().result()
+        while coming:
+            yield coming.popleft().result()
 
 
 def render_aligned(

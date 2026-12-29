@@ -15,7 +15,7 @@ from typing import Callable, Optional, Dict, List
 import cv2
 from PIL import Image
 
-from app.clip import ClipWriter, open_clip, probe_clip, read_frames, render_aligned
+from app.clip import ClipWriter, open_clip, probe_clip, read_frames_at, render_aligned
 from app.config import MODELS, config
 from app.gpu import gpu_lock
 from app.library import clip_title, write_note
@@ -274,7 +274,7 @@ class MultiStyleProcessor:
         writer = ClipWriter(output_path, job.size, job.fps, audio_from=job.input_path)
         try:
             grid = clip_grid(*job.size)
-            frames = (frame.resize(grid, Image.Resampling.LANCZOS) for frame in read_frames(job.input_path))
+            frames = read_frames_at(job.input_path, grid)
             pairs = render_aligned(frames, pipeline.predict)
             for index, (_, output) in enumerate(pairs, 1):
                 if job.cancel_requested:

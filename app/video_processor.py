@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable, Optional, Dict
 from PIL import Image
 
-from app.clip import ClipWriter, probe_clip, read_frames, render_aligned
+from app.clip import ClipWriter, probe_clip, read_frames_at, render_aligned
 from app.availability import is_live
 from app.config import MEDIUMS, MODELS, config
 from app.gpu import gpu_lock
@@ -318,7 +318,7 @@ class VideoProcessor:
     def _render_clip(self, job: "ProcessingJob", pipeline) -> Optional[ClipWriter]:
         """Render every frame of the job's clip and return the open writer."""
         grid = clip_grid(*job.size)
-        frames = (frame.resize(grid, Image.Resampling.LANCZOS) for frame in read_frames(job.input_path))
+        frames = read_frames_at(job.input_path, grid)
         if job.params is not None:
             engine = pipeline.live_engine
             if engine is None:

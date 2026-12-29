@@ -2,9 +2,9 @@
 
 Draw with flat shapes on the left. A diffusion model paints the picture on the right while you work. It runs on your own GPU.
 
-![The live canvas: a lighthouse is drawn from flat shapes while an oil painting of it appears next to it, then the same drawing in other media](docs/media/live.webp)
+![The live canvas: a castle and a dragon are drawn from flat shapes while an oil painting of them appears next to it, then the same drawing in other media](docs/media/live.webp)
 
-<sub>The app replaying its own starter drawings. SD-Turbo rendered every frame you see. The recording is stepped frame by frame, so it shows the picture and not the speed. [Speed](#speed) has the timings. [The same as a video file](docs/media/live.mp4).</sub>
+<sub>The app replaying a drawing, recorded in real time with SD-Turbo on an NVIDIA A10. The numbers above the render are the page's own. [The same as a video file](docs/media/live.mp4).</sub>
 
 - **Draw, or point it at something.** Brush, scissors, shapes, fill, undo, and pressure from a pen. A camera, a clip or a shared screen can take the place of the drawing, and you can draw on top of it.
 - **Eight media.** Photograph, oil, watercolour, anime film, woodblock, pencil, clay and neon night. Each one changes tone and texture as well as the prompt, so the choice shows.
@@ -23,7 +23,15 @@ cd draw-realtime
 
 Open <http://localhost:7860>. The first start installs the packages, builds the page and downloads about 5 GB of weights. The page opens before the model is ready and says what it is waiting for.
 
+## Film
+
+[![A Saturn V launch, half of it repainted in oil and half as a woodblock print](docs/media/film.webp)](docs/media/film.mp4)
+
+<sub>Fifty seconds, with music. Every painting in it came out of this app's engine. Launch footage: NASA.</sub>
+
 ## Draw
+
+![The whole app: drawing tools on the left, your drawing and its render side by side, and the words, media and sliders below](docs/media/app.webp)
 
 Say what the drawing is, then draw it badly. Big flat shapes work better than outlines, because the model reads colour and position first.
 
@@ -111,13 +119,13 @@ python cli.py generate "a golden retriever running through a sunlit meadow" -m m
 
 Time from sending a 512 × 512 drawing to having its picture back, over the WebSocket the page uses:
 
-| Passes | Median, busy GPU | Best seen |
+| Passes | Median, free GPU | Median, busy GPU |
 |---:|---:|---:|
-| 1 | 196 ms | 72 ms |
-| 2 (default) | 348 ms | 150 ms |
-| 4 | 663 ms | 439 ms |
+| 1 | 86 ms | 196 ms |
+| 2 (default) | 153 ms | 348 ms |
+| 4 | 316 ms | 663 ms |
 
-This is an NVIDIA A10 that other jobs kept at 100% during every measurement, so an A10 of your own will be faster. How much faster is not measured. The server, the JPEGs and the socket add about 15 ms. The page shows its own frame rate and round trip above the render.
+This is an NVIDIA A10, first with nothing else running on it and then with other jobs keeping it at 100%. The server, the JPEGs and the socket add about 10 ms. In the browser, with two passes, drawing ran at about five pictures a second. The page shows its own frame rate and round trip above the render.
 
 FLUX.2 klein in 4-bit took 4 to 9 seconds per frame on the same busy card.
 

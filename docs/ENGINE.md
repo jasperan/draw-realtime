@@ -1,6 +1,6 @@
 # The live engine
 
-How `app/live.py` and `app/live_session.py` turn a drawing into a picture, and why they work the way they do.
+How `app/live_engine.py` and `app/live_session.py` turn a drawing into a picture, and why they work the way they do.
 
 ## One frame in, that frame out
 

@@ -136,7 +136,7 @@ def report(path: str, frames: int, seconds: float) -> None:
 
 
 def render_clip(source: str, args: argparse.Namespace) -> bool:
-    from app.pipeline import get_pipeline
+    from app.gpu import get_pipeline
     from app.video_processor import get_processor
 
     processor = get_processor()
@@ -204,7 +204,7 @@ def generate_command(args: argparse.Namespace) -> bool:
     if reason:
         fail(f"{MODELS[args.model].name} is not available: {reason}")
     require_gpu()
-    from app.pipeline import get_pipeline
+    from app.gpu import get_pipeline
     from app.video_processor import get_processor
 
     processor = get_processor()
@@ -231,7 +231,7 @@ def multistyle_command(args: argparse.Namespace) -> bool:
         fail(f"Five styles needs FLUX.2 klein. {reason}")
     require_gpu()
     from app.multistyle import flux_model_that_fits, get_multistyle_processor
-    from app.pipeline import get_pipeline
+    from app.gpu import get_pipeline
 
     processor = get_multistyle_processor()
     job = processor.create_job(source)

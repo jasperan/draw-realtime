@@ -145,10 +145,10 @@ The browser sends a frame only after the previous answer has arrived, and the se
 
 | Path | What is there |
 |---|---|
-| `app/live.py` | The engine: strength, passes, grain, media |
+| `app/live_engine.py`, `app/live.py` | The engine: strength, passes, grain, media. Its settings and sizes |
 | `app/live_session.py` | The WebSocket session |
 | `app/clip.py`, `app/video_processor.py` | Clips in and out through ffmpeg, jobs, cancelling |
-| `app/pipeline.py` | Loads one model at a time and shares it |
+| `app/pipeline.py`, `app/gpu.py` | Loads one model at a time. Shares it, and starts it without holding up the server |
 | `frontend/src/lib/drawing.ts` | The drawing: every stroke is an operation that can be replayed and undone |
 | `cli.py` | The same jobs without a browser |
 

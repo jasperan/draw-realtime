@@ -32,9 +32,9 @@ from app.config import (
     PROMPT_PRESETS,
     config,
 )
+from app.gpu import get_pipeline, gpu_lock, import_error, loaded_pipeline
 from app.library import VIDEO_EXTENSIONS, expire_uploads, probe_cache, read_note, remove_note, slug
 from app.live_session import LiveSession
-from app.pipeline import get_pipeline, gpu_lock, loaded_pipeline
 from app.video_source import get_available_videos, get_video_path
 from app.video_processor import get_processor
 from app.multistyle import get_multistyle_processor, STYLES as MULTISTYLE_STYLES
@@ -271,7 +271,14 @@ def _runnable_model(model: str) -> None:
 @asynccontextmanager
 async def _preload_model(_app: FastAPI):
     """Load the default model in the background so the UI is up immediately."""
-    loading = asyncio.create_task(asyncio.to_thread(get_pipeline))
+
+    def load() -> None:
+        try:
+            get_pipeline()
+        except RuntimeError:
+            logger.exception("The server runs without a model")
+
+    loading = asyncio.create_task(asyncio.to_thread(load))
     yield
     loading.cancel()
 
@@ -357,7 +364,7 @@ class App:
             model = pipeline.get_current_model() if pipeline else None
             busy = gpu_lock.holder is not None
             if pipeline is None:
-                state = "loading"
+                state = "error" if import_error() else "loading"
             elif model is None and not busy:
                 state = "error"
             else:
@@ -366,7 +373,7 @@ class App:
                 {
                     "state": state,
                     "model": model,
-                    "detail": pipeline.load_error if pipeline else None,
+                    "detail": pipeline.load_error if pipeline else import_error(),
                 }
             )
 

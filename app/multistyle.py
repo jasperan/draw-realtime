@@ -14,14 +14,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional, Dict, List
 import cv2
-import torch
 from PIL import Image
 
 from app.clip import ClipWriter, open_clip, probe_clip, read_frames, render_aligned
 from app.config import MODELS, config
+from app.gpu import gpu_lock
 from app.library import clip_title, write_note
 from app.live import clip_grid, output_size
-from app.pipeline import gpu_lock
 from app.video_processor import JobCancelled
 
 _FLUX_PIPELINE_TYPES = {"flux", "flux-quantized", "flux-4bit"}
@@ -32,6 +31,8 @@ _FULL_FLUX_BYTES = 18 * 1024**3
 
 def flux_model_that_fits() -> str:
     """Full precision when the GPU has room for it, otherwise the 4-bit build."""
+    import torch
+
     if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] < _FULL_FLUX_BYTES:
         return "flux-klein-4bit"
     return "flux2-klein"

@@ -36,6 +36,17 @@ def test_cli_import_does_not_load_the_gpu_stack():
     assert json.loads(proc.stdout) == []
 
 
+def test_server_import_does_not_load_the_gpu_stack():
+    """The page and the API answer while torch and diffusers are still being imported."""
+    proc = _python(
+        "import json, sys, app.main\n"
+        "heavy = ['torch', 'diffusers', 'transformers', 'streamdiffusion', 'app.pipeline']\n"
+        "print(json.dumps([m for m in heavy if m in sys.modules]))"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.splitlines()[-1]) == []
+
+
 def test_server_settings_come_from_environment():
     """HOST, PORT, VIDEOS_DIR, ENGINES_DIR and DEBUG are how operators configure the server."""
     proc = _python(

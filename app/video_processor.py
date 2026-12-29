@@ -14,9 +14,9 @@ from PIL import Image
 from app.clip import ClipWriter, probe_clip, read_frames, render_aligned
 from app.availability import is_live
 from app.config import MEDIUMS, MODELS, config
+from app.gpu import gpu_lock
 from app.library import clip_title, write_note
 from app.live import LiveParams, clip_grid, output_size
-from app.pipeline import gpu_lock
 
 logger = logging.getLogger(__name__)
 

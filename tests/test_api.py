@@ -278,6 +278,21 @@ class TestGetJobStatus:
         assert resp.status_code == 404
 
 
+def test_status_says_why_the_model_libraries_did_not_load(client, monkeypatch):
+    import app.gpu
+
+    monkeypatch.setattr(app.gpu, "_pipeline", None)
+    monkeypatch.setattr(app.gpu, "_import_error", None)
+    assert client.get("/api/status").json()["state"] == "loading"
+
+    monkeypatch.setitem(sys.modules, "app.pipeline", None)  # Importing it now fails
+    with pytest.raises(RuntimeError, match="model libraries"):
+        app.gpu.get_pipeline()
+    status = client.get("/api/status").json()
+    assert status["state"] == "error"
+    assert "app.pipeline" in status["detail"]
+
+
 # ---------------------------------------------------------------------------
 # GET /api/output/{filename}
 # ---------------------------------------------------------------------------

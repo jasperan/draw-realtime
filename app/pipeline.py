@@ -13,9 +13,7 @@ import gc
 import importlib.util
 import json
 import os
-import threading
 import traceback
-from contextlib import contextmanager
 from math import ceil
 from pathlib import Path
 from typing import Optional, Dict, Any
@@ -46,7 +44,8 @@ from app.config import (
     DEFAULT_NEGATIVE_PROMPT,
     config,
 )
-from app.live import LiveEngine, clip_grid
+from app.live import clip_grid
+from app.live_engine import LiveEngine
 
 # Quantization support
 from app.quantization import BitLinear, TernaryLinear
@@ -56,37 +55,6 @@ from app.quantization.utils import (
     get_module,
     replace_module,
 )
-
-
-class GpuBusy(Exception):
-    """Somebody else holds the model. `holder` says who."""
-
-    def __init__(self, holder: str | None):
-        super().__init__(holder)
-        self.holder = holder
-
-
-class GpuLock:
-    """Serialises everything that loads or runs a model, and knows who has it."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.holder: str | None = None
-
-    @contextmanager
-    def hold(self, holder: str, timeout: float = -1):
-        if not self._lock.acquire(timeout=timeout):
-            raise GpuBusy(self.holder)
-        self.holder = holder
-        try:
-            yield
-        finally:
-            self.holder = None
-            self._lock.release()
-
-
-# One model is loaded at a time, and a job must not have it swapped mid-clip.
-gpu_lock = GpuLock()
 
 
 # Noise-schedule indices of the two StreamDiffusion denoising steps.
@@ -581,23 +549,3 @@ class Pipeline:
     def get_current_model(self) -> Optional[str]:
         """Get the currently loaded model key."""
         return self.current_model_key
-
-
-# Global pipeline instance
-_pipeline: Optional[Pipeline] = None
-_pipeline_init_lock = threading.Lock()
-
-
-def get_pipeline(first_model: str = DEFAULT_MODEL) -> Pipeline:
-    """The global pipeline. The first call creates it with `first_model` loaded."""
-    global _pipeline
-    with _pipeline_init_lock:
-        if _pipeline is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            _pipeline = Pipeline(first_model, device=device)
-        return _pipeline
-
-
-def loaded_pipeline() -> Optional[Pipeline]:
-    """The pipeline if it already exists. Never loads a model."""
-    return _pipeline

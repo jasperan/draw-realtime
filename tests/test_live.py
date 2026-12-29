@@ -4,6 +4,7 @@ import io
 import json
 import struct
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -321,3 +322,87 @@ def test_foreign_page_cannot_open_the_canvas(pipeline):
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/ws/live", headers=headers):
                 pass
+
+
+def test_canvas_renders_between_the_frames_of_a_clip(socket):
+    """Only for a job that lets others in, and only with the model it has loaded."""
+    from app.gpu import gpu_lock
+
+    _status(socket, "ready")
+    with gpu_lock.hold("clip", shares=True):
+        for frame_id in (1, 2, 3):
+            socket.send_bytes(_frame(frame_id))
+            deadline = time.monotonic() + 10
+            while not gpu_lock._waiting and time.monotonic() < deadline:
+                time.sleep(0.005)
+            gpu_lock.pause()
+            assert FRAME_ID.unpack_from(_next(socket, "bytes"))[0] == frame_id
+
+        socket.send_text('{"model": "sd15-lcm"}')
+        assert _status(socket, "busy")["doing"] == "clip"
+
+
+def test_a_job_never_waits_for_a_visitor_who_left():
+    from app.gpu import GpuBusy, GpuLock
+
+    lock = GpuLock()
+    with lock.hold("clip", shares=True):
+        lock.pause()  # Nobody there
+        with pytest.raises(GpuBusy), lock.visit(timeout=0.01):
+            pass
+        lock.pause()  # Came and gave up
+
+        failed = threading.Event()
+
+        def fail():
+            try:
+                with lock.visit(timeout=10):
+                    raise MemoryError
+            except MemoryError:
+                failed.set()
+
+        visitor = threading.Thread(target=fail)
+        visitor.start()
+        while not lock._waiting:
+            time.sleep(0.001)
+        lock.pause()  # Returns although the visit went wrong
+        assert failed.wait(5)
+        visitor.join()
+
+
+def test_visitors_take_turns_and_the_end_of_the_job_sends_them_off():
+    from app.gpu import GpuBusy, GpuLock
+
+    lock, inside, most, visits, turned_away = GpuLock(), 0, 0, [], []
+
+    def visitor(name):
+        nonlocal inside, most
+        try:
+            with lock.visit(timeout=30):
+                inside += 1
+                most = max(most, inside)
+                time.sleep(0.005)
+                inside -= 1
+                visits.append(name)
+        except GpuBusy:
+            turned_away.append(name)
+
+    threads = [threading.Thread(target=visitor, args=(name,)) for name in range(5)]
+    with lock.hold("clip", shares=True):
+        for thread in threads:
+            thread.start()
+        while lock._waiting < 5:
+            time.sleep(0.001)
+        for _ in range(3):
+            lock.pause()
+    for thread in threads:
+        thread.join(5)
+
+    assert (len(visits), len(turned_away), most) == (3, 2, 1)
+
+
+def test_the_last_status_is_repeated(monkeypatch, request):
+    """The page takes silence for a lost connection."""
+    monkeypatch.setattr("app.live_session._BEAT_SECONDS", 0.05)
+    socket = request.getfixturevalue("socket")
+    assert _status(socket, "ready") == _status(socket, "ready")

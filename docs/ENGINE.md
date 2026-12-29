@@ -61,4 +61,8 @@ Server to client:
 
 The server renders the newest frame it has and drops the ones before it. A client that waits for each answer before sending again never builds up a queue. Every frame that is not dropped gets one answer, a picture or an error with its number, and the session goes on.
 
+The server repeats its last status every five seconds. If a client waits for a picture and hears nothing for 15 seconds, the connection is gone, even if nobody closed it, and the page opens a new one.
+
+While a clip renders with the model the canvas uses, the two take turns: the canvas gets the GPU between two frames of the clip. With any other model the canvas is told `busy` until the job is done.
+
 The socket checks `Host` and `Origin` like the rest of the API, so another web page cannot open it from your browser.

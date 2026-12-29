@@ -26,22 +26,63 @@ class GpuBusy(Exception):
 
 
 class GpuLock:
-    """Serialises everything that loads or runs a model, and knows who has it."""
+    """Serialises everything that loads or runs a model, and knows who has it.
+
+    A job holds it from its first frame to its last, so that nobody swaps the model
+    in between. A job that calls `pause()` between two frames can hold it with
+    `shares=True`. Whoever needs the same model for a moment then uses `visit()`
+    instead of waiting for the end of the job.
+    """
 
     def __init__(self):
         self._lock = threading.Lock()
         self.holder: str | None = None
+        self.shares = False
+        # The rest is about visits, and only touched while holding `_visits`.
+        self._visits = threading.Condition()
+        self._waiting = 0
+        self._open = False  # The holder is paused until one visitor has been in
+        self._inside = False
 
     @contextmanager
-    def hold(self, holder: str, timeout: float = -1):
+    def hold(self, holder: str, timeout: float = -1, shares: bool = False):
         if not self._lock.acquire(timeout=timeout):
             raise GpuBusy(self.holder)
-        self.holder = holder
+        self.holder, self.shares = holder, shares
         try:
             yield
         finally:
-            self.holder = None
+            with self._visits:
+                self.holder, self.shares = None, False
+                self._visits.notify_all()
             self._lock.release()
+
+    def pause(self) -> None:
+        """For the holder, between two frames: let one visitor in, if any waits."""
+        with self._visits:
+            if self._waiting:
+                self._open = True
+                self._visits.notify_all()
+                self._visits.wait_for(lambda: not self._open)
+
+    @contextmanager
+    def visit(self, timeout: float):
+        """Use the holder's model during its next pause."""
+        with self._visits:
+            self._waiting += 1
+            try:
+                self._visits.wait_for(lambda: (self._open and not self._inside) or not self.shares, timeout)
+            finally:
+                self._waiting -= 1
+            if not self._open or self._inside:
+                raise GpuBusy(self.holder)
+            self._inside = True
+        try:
+            yield
+        finally:
+            with self._visits:
+                self._open = self._inside = False
+                self._visits.notify_all()
 
 
 # One model is loaded at a time, and a job must not have it swapped mid-clip.

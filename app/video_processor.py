@@ -286,10 +286,11 @@ class VideoProcessor:
         """Blocking body of process_job. Runs in a worker thread.
 
         Holds the GPU for the whole run so a concurrent job can't
-        swap the loaded model between frames.
+        swap the loaded model between frames. Between two frames, a live
+        canvas that uses the same model gets its turn.
         """
         writer = None
-        with gpu_lock.hold("clip"):
+        with gpu_lock.hold("clip", shares=True):
             try:
                 self._begin(job, pipeline)
                 writer = self._render_clip(job, pipeline)
@@ -324,6 +325,7 @@ class VideoProcessor:
                 if job.cancel_requested:
                     raise JobCancelled
                 writer.write(output)
+                gpu_lock.pause()
 
                 now = time.monotonic()
                 job.current_frame = index

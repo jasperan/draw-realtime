@@ -41,6 +41,8 @@ _RESULT_HEADER = struct.Struct("<If")
 _MAX_FRAME_SIDE = 4096
 _JPEG_QUALITY = 92
 _LOCK_WAIT_SECONDS = 0.25
+# Longer than a clip needs for one frame.
+_VISIT_WAIT_SECONDS = 2.0
 _WATCH_SECONDS = 1.0
 # The page gives up after 15 silent seconds, see frontend/src/lib/live.ts.
 _BEAT_SECONDS = 5.0
@@ -61,9 +63,19 @@ def _is_loaded(model_key: str) -> bool:
     return pipeline is not None and pipeline.get_current_model() == model_key
 
 
+def _can_visit(model_key: str) -> bool:
+    """Whether a job is running that lets this canvas render between its frames."""
+    return gpu_lock.shares and _is_loaded(model_key) and loaded_pipeline().live_engine is not None
+
+
 def _with_live_engine(model_key: str, use):
     """Run `use(engine)` while holding the GPU, loading `model_key` if needed."""
     pipeline = get_pipeline()
+    if _can_visit(model_key):
+        with gpu_lock.visit(_VISIT_WAIT_SECONDS):
+            if not _can_visit(model_key):  # Another job began during the wait
+                raise GpuBusy(gpu_lock.holder)
+            return use(pipeline.live_engine)
     with gpu_lock.hold(LIVE, timeout=_LOCK_WAIT_SECONDS):
         if model_key not in MODELS:
             raise ModelUnavailable(f"Unknown model: {model_key}")
@@ -153,7 +165,7 @@ class LiveSession:
 
     async def _send_ready_or_busy(self) -> None:
         """Say what the GPU is doing. Another canvas is not worth a message."""
-        if gpu_lock.holder in (None, LIVE):
+        if gpu_lock.holder in (None, LIVE) or _can_visit(self._settings.model):
             await self._send_status("ready", model=self._model_name)
         else:
             await self._send_status("busy", doing=gpu_lock.holder)

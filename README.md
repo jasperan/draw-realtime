@@ -182,7 +182,7 @@ Browsers allow the camera and screen sharing only on `localhost` or HTTPS. For a
 
 ## Known limits
 
-- One model and one job at a time. While a clip renders, the live canvas waits and says so.
+- One model and one job at a time. While a clip renders, the live canvas takes turns with it if both use the same model. Otherwise it waits and says so.
 - Uploads are deleted a week after they were last rendered. Results stay until you delete them.
 - SD-Turbo likes to sign its paintings. The scribble in a corner is an invented signature, not a real one.
 - Text, hands and small faces come out badly. That is the model's size showing.

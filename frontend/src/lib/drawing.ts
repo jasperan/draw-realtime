@@ -2,7 +2,7 @@
 // from that list, which gives undo, resizing and the time-lapse for free.
 
 /** x, y, pressure and milliseconds since the stroke began, flattened. */
-export type Points = number[];
+export type Points = number[] | Float64Array;
 const STRIDE = 4;
 
 export type Op =
@@ -29,11 +29,17 @@ type Moment = {
 
 export type Size = { width: number; height: number };
 
+/** What a sheet shows after the first `count` operations. */
+export type Picture = { count: number; image: CanvasImageSource & Size };
+
+/** What a sheet of the canvas's size shows after `ops`. */
+type Checkpoint = { ops: Op[]; canvas: HTMLCanvasElement; stored?: boolean };
+
 /** The pixels a fill covered, cut out of its sheet at `x`, `y`. */
 type Mask = { canvas: HTMLCanvasElement; x: number; y: number };
 
 /** Canvas pixels per sheet pixel, so strokes stay crisp when shown large. */
-const SCALE = 2;
+export const SCALE = 2;
 /** Ops live on a square board of this size. Every sheet shows a crop of it. */
 const BOARD = 512;
 const FILL_TOLERANCE = 40;
@@ -43,6 +49,8 @@ const HISTORY = 200;
  *  about 4 MB at most. */
 const NEAR = 10;
 const FAR = 50;
+/** How long a repaint may keep the page from answering, in one go. */
+const SLICE_MS = 30;
 
 function sameSize(a: Size, b: Size): boolean {
   return a.width === b.width && a.height === b.height;
@@ -124,6 +132,12 @@ function effort(op: Op): number {
   return op.kind === 'rect' || op.kind === 'ellipse' ? 0.35 : 0.2;
 }
 
+/** Milliseconds that painting ops roughly takes on a fast computer. */
+export function labour(ops: Op[]): number {
+  const cost = (op: Op) => (op.kind === 'stroke' ? op.points.length / STRIDE / 100 : op.kind === 'fill' ? 5 : 0.1);
+  return ops.reduce((sum, op) => sum + cost(op), 0);
+}
+
 export class Drawing {
   /** The strokes, transparent where nothing is drawn. */
   readonly layer: HTMLCanvasElement;
@@ -136,9 +150,16 @@ export class Drawing {
    *  committed op never change, so undo need not search the pixels again. */
   private fills = new WeakMap<Op, Mask>();
   /** The sheet after its first ops, for some counts of them, fewest first. Going
-   *  back starts from one of these instead of from an empty sheet. */
-  private checkpoints: { ops: Op[]; canvas: HTMLCanvasElement }[] = [];
+   *  back starts from one of these instead of from an empty sheet. Up to two of
+   *  every other shape are kept as well, for when it is chosen again. */
+  private checkpoints: Checkpoint[] = [];
   private playing: AbortController | null = null;
+  /** The rest of a repaint that takes long, null when the sheet is complete. */
+  private unfinished: Generator<void> | null = null;
+  /** The operations that the sheet shows, null while it shows something in between. */
+  private shown: Op[] | null = this.ops;
+  /** Called whenever a long repaint has got further. */
+  onprogress: (() => void) | null = null;
   /** The sheet as it was when the current shape was begun. */
   private held: HTMLCanvasElement | null = null;
 
@@ -173,11 +194,12 @@ export class Drawing {
   }
 
   resize(size: Size): void {
-    this.finish();
+    if (sameSize(size, this.size)) return this.finish();
+    this.setAside();
+    this.stop();
     this.size = size;
     this.layer.width = size.width * SCALE;
     this.layer.height = size.height * SCALE;
-    this.checkpoints = [];
     this.redraw();
   }
 
@@ -187,6 +209,7 @@ export class Drawing {
     this.remember();
     this.ops = [...this.ops, op];
     if (!alreadyPainted) this.paint(op);
+    this.shown = this.ops;
     this.checkpoint(this.ops.length);
   }
 
@@ -200,32 +223,41 @@ export class Drawing {
 
   /**
    * Put another drawing on the sheet. Undo brings the old one back, and calls
-   * `swap` so the caller can exchange whatever belongs to it.
+   * `swap` so the caller can exchange whatever belongs to it. A `picture` of the
+   * drawing saves painting what is on it.
    */
-  load(ops: Op[], paper: string, swap?: () => void): void {
-    this.finish();
+  load(ops: Op[], paper: string, swap?: () => void, picture?: Picture): void {
+    this.stop();
     this.remember(swap);
     this.ops = [...ops];
     this.paper = paper;
+    if (picture) {
+      const canvas = this.copy(picture.image);
+      this.checkpoints.push({ ops: this.ops.slice(0, picture.count), canvas, stored: true });
+    }
     this.redraw();
   }
 
   /** Take the drawing off the sheet for a while, history included. */
   park(): () => void {
-    this.finish();
-    const { ops, past, future } = this;
+    this.setAside();
+    this.stop();
+    const { ops, past, future, checkpoints } = this;
     this.ops = [];
     this.past = [];
     this.future = [];
+    this.checkpoints = [];
     this.redraw();
     return () => {
-      Object.assign(this, { ops, past, future });
+      this.stop();
+      Object.assign(this, { ops, past, future, checkpoints });
       this.redraw();
     };
   }
 
   /** Change the paper. One sweep through a colour picker is one step to undo. */
   setPaper(color: string): void {
+    if (this.unfinished) this.finish();
     const last = this.past.at(-1);
     if (!last?.picking || last.ops !== this.ops) {
       this.remember();
@@ -252,16 +284,18 @@ export class Drawing {
   }
 
   private travel(from: Moment[], to: Moment[]): void {
-    this.finish();
     const moment = from.pop();
-    if (!moment) return;
+    if (!moment) return this.finish();
     to.push({ ops: this.ops, paper: this.paper, swap: moment.swap });
     const added = moment.ops.length === this.ops.length + 1 && moment.ops[this.ops.length - 1] === this.ops.at(-1);
+    if (added) this.finish();
+    else this.stop();
     this.ops = moment.ops;
     this.paper = moment.paper;
     moment.swap?.();
     if (added) {
       this.paint(this.ops.at(-1)!);
+      this.shown = this.ops;
       this.checkpoint(this.ops.length);
     } else this.redraw();
   }
@@ -269,8 +303,8 @@ export class Drawing {
   /** Keep the sheet as it is, to preview a shape on top of it. */
   hold(): void {
     this.finish();
-    this.held = makeCanvas(this.layer.width, this.layer.height);
-    context(this.held).drawImage(this.layer, 0, 0);
+    this.held = this.copy(this.layer);
+    this.shown = null;
   }
 
   /** The held sheet with `op` on top, or just the held sheet. */
@@ -283,14 +317,42 @@ export class Drawing {
 
   release(): void {
     this.held = null;
+    this.shown ??= this.ops;
   }
 
+  /** Paint the sheet from its operations. A long list goes on in the background. */
   redraw(): void {
+    this.stop();
+    this.shown = null;
+    this.unfinished = this.repaint();
+    this.advance(this.unfinished);
+  }
+
+  private advance(work: Generator<void>): void {
+    const until = performance.now() + SLICE_MS;
+    while (this.unfinished === work) {
+      const { done } = work.next();
+      // Browsers note down what to paint and do it later. Reading makes them do it
+      // now, so that the clock sees it.
+      this.ctx.getImageData(0, 0, 1, 1);
+      if (done) this.unfinished = null;
+      else if (performance.now() > until) {
+        setTimeout(() => {
+          if (this.unfinished !== work) return;
+          this.advance(work);
+          this.onprogress?.();
+        });
+        return;
+      }
+    }
+  }
+
+  private *repaint(): Generator<void> {
     this.wipe();
     // Nothing before the last clear can be visible.
     const start = this.ops.findLastIndex((op) => op.kind === 'clear') + 1;
     this.checkpoints = this.checkpoints.filter(({ ops }) => ops.every((op, i) => op === this.ops[i]));
-    const nearest = this.checkpoints.at(-1);
+    const nearest = this.checkpoints.findLast(({ canvas }) => sameSize(canvas, this.layer));
     const usable = nearest !== undefined && nearest.ops.length > start;
     const originals: { drawing: Drawing; painted: number }[] = [];
     if (usable) this.stamp(nearest.canvas);
@@ -310,17 +372,38 @@ export class Drawing {
       }
       this.paint(op);
       this.checkpoint(i + 1);
+      yield;
     }
+    this.shown = this.ops;
   }
 
   /** Keep a picture of the sheet, which now shows the first `count` ops. */
   private checkpoint(count: number): void {
     const useful = (n: number) => n % NEAR === 0 && this.ops.length - n < (n % FAR ? FAR : HISTORY + FAR);
     if (!useful(count)) return;
-    const canvas = makeCanvas(this.layer.width, this.layer.height);
-    context(canvas, true).drawImage(this.layer, 0, 0);
-    this.checkpoints = this.checkpoints.filter(({ ops }) => useful(ops.length));
-    this.checkpoints.push({ ops: this.ops.slice(0, count), canvas });
+    this.checkpoints = this.checkpoints.filter(
+      ({ ops, canvas, stored }) => stored || !sameSize(canvas, this.layer) || useful(ops.length),
+    );
+    this.checkpoints.push({ ops: this.ops.slice(0, count), canvas: this.copy(this.layer) });
+  }
+
+  /** Before the sheet changes: keep it as it is, and one picture to undo from. */
+  private setAside(): void {
+    const own = this.checkpoints.filter(({ canvas }) => sameSize(canvas, this.layer));
+    this.checkpoints = this.checkpoints.filter((checkpoint) => !own.includes(checkpoint));
+    this.checkpoints.push(...own.slice(-1));
+    if (this.shown?.length) this.checkpoints.push({ ops: this.shown, canvas: this.copy(this.layer) });
+  }
+
+  private copy(image: CanvasImageSource & Size): HTMLCanvasElement {
+    const canvas = makeCanvas(image.width, image.height);
+    context(canvas, true).drawImage(image, 0, 0);
+    return canvas;
+  }
+
+  /** Whether the sheet shows all of its operations. */
+  get isComplete(): boolean {
+    return this.shown === this.ops;
   }
 
   /**
@@ -424,6 +507,7 @@ export class Drawing {
   }
 
   colorAt(x: number, y: number): string {
+    if (this.unfinished) this.finish();
     const pixel = this.toPixel(x, y);
     const [r, g, b, a] = this.ctx.getImageData(pixel.x, pixel.y, 1, 1).data;
     return a < 128 ? this.paper : `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
@@ -441,6 +525,7 @@ export class Drawing {
     const pace = seconds / efforts.reduce((sum, value) => sum + value, 0);
     const done = makeCanvas(this.layer.width, this.layer.height);
     const doneCtx = context(done);
+    this.shown = null;
     this.wipe();
     for (let i = 0; i < ops.length; i++) {
       const started = performance.now();
@@ -460,15 +545,21 @@ export class Drawing {
       doneCtx.clearRect(0, 0, done.width, done.height);
       doneCtx.drawImage(this.layer, 0, 0);
     }
+    this.shown = ops;
     this.playing = null;
   }
 
-  /** End a replay now. Every edit starts here, or it would build on half a drawing. */
+  /** Complete the sheet now. What builds on it starts here, or it would build on half a drawing. */
   finish(): void {
-    if (!this.playing) return;
-    this.playing.abort();
+    if (this.playing) this.redraw();
+    while (this.unfinished) if (this.unfinished.next().done) this.unfinished = null;
+  }
+
+  /** Leave the sheet as it is, before it is painted anew. */
+  private stop(): void {
+    this.playing?.abort();
     this.playing = null;
-    this.redraw();
+    this.unfinished = null;
   }
 
   private useBoard(): void {

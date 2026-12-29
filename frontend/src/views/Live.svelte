@@ -26,19 +26,19 @@
   import Slider from '../components/Slider.svelte';
   import Surface, { type Tool } from '../components/Surface.svelte';
   import { download, message, type Settings } from '../lib/api';
-  import { Drawing, drawContain, drawCover, makeCanvas, type Op, type Size } from '../lib/drawing';
+  import { Drawing, drawContain, drawCover, labour, makeCanvas, SCALE, type Op, type Picture, type Size } from '../lib/drawing';
   import { useOnClip } from '../lib/handoff.svelte';
   import { LiveStream, type LiveResult, type LiveSettings, type LiveStatus } from '../lib/live';
   import {
     deleteKeep,
+    loadKeepOps,
     loadKeeps,
     loadSketch,
-    pack,
     saveKeep,
     saveSketch,
-    unpack,
     type Keep,
     type Scene,
+    type Sketch,
   } from '../lib/session';
   import { VideoSource, type SourceKind } from '../lib/source';
   import { FIRST_STARTER, STARTERS, type Starter } from '../lib/starters';
@@ -80,6 +80,9 @@
   const NARROW = matchMedia('(max-width: 560px)');
   const SAVE_AFTER_MS = 600;
   const SLOW_STORAGE_MS = 1500;
+  /** A picture of the sketch is stored too once painting it takes about this long. */
+  const LONG_PAINT_MS = 150;
+  const PICTURE_AFTER_MS = 3000;
   // The opening drawing in every medium, to look at until your own proofs exist.
   const SAMPLES = Object.fromEntries(
     Object.entries(import.meta.glob<string>('../assets/mediums/*.webp', { eager: true, import: 'default' })).map(
@@ -123,6 +126,10 @@
   let revision = $state(0);
 
   const drawing = new Drawing(SHAPES.Square, opening.paper);
+  drawing.onprogress = () => {
+    dirty = true;
+    wake.resolve();
+  };
   const size = $derived(SHAPES[shape]);
   const canUndo = $derived(revision >= 0 && drawing.canUndo);
   const canRedo = $derived(revision >= 0 && drawing.canRedo);
@@ -165,6 +172,9 @@
   let canSave = false;
   let unsaved = false;
   let saving = 0;
+  let picturing = 0;
+  /** What was on the sheet when its picture was last encoded, for storage. */
+  let pictured: { ops: Op[]; shape: string; blob: Blob } | null = null;
 
   /** Store the sketch. Only a tab in which something changed does, so the last
    *  one you worked in wins and not the last one you looked at. */
@@ -173,7 +183,29 @@
     if (!canSave || !unsaved) return;
     unsaved = false;
     const { ops, paper } = parked ?? drawing;
-    void saveSketch({ scene: { ...scene(), grain: parked?.grain ?? grain }, ops, paper });
+    if (pictured && (pictured.shape !== shape || !pictured.ops.every((op, i) => op === ops[i]))) pictured = null;
+    const picture = pictured ? { count: pictured.ops.length, blob: pictured.blob } : undefined;
+    void saveSketch({ scene: { ...scene(), grain: parked?.grain ?? grain }, ops, paper, picture });
+    clearTimeout(picturing);
+    if (!parked && labour(ops.slice(picture?.count ?? 0)) > LONG_PAINT_MS) {
+      picturing = window.setTimeout(takePicture, PICTURE_AFTER_MS);
+    }
+  }
+
+  function takePicture(): void {
+    if (parked) return;
+    if (!drawing.isComplete) {
+      picturing = window.setTimeout(takePicture, PICTURE_AFTER_MS);
+      return;
+    }
+    const { ops } = drawing;
+    const taken = shape;
+    drawing.layer.toBlob((blob) => {
+      if (!blob || parked || drawing.ops !== ops || shape !== taken) return;
+      pictured = { ops, shape, blob };
+      unsaved = true;
+      save();
+    });
   }
 
   $effect(() => {
@@ -321,6 +353,7 @@
     return () => {
       document.removeEventListener('visibilitychange', hide);
       ending.abort();
+      clearTimeout(picturing);
       wake.resolve();
       drawing.finish();
       recording?.stop();
@@ -342,12 +375,14 @@
     // Storage that is slow to answer does not keep the canvas from opening. The
     // stored sketch then arrives later, and undo leads back to what is here.
     const reading = loadSketch().then(
-      (sketch) => {
+      async (sketch) => {
         if (sketch) {
+          const picture = await readPicture(sketch);
           opened = true;
           const swap = swapScene();
           setScene(sketch.scene);
-          drawing.load(sketch.ops, sketch.paper, restored ? swap : undefined);
+          drawing.load(sketch.ops, sketch.paper, restored ? swap : undefined, picture);
+          if (picture) pictured = { ops: sketch.ops.slice(0, picture.count), shape, blob: sketch.picture!.blob };
           staleProofs = Object.keys(settings.mediums);
           touch();
         }
@@ -360,6 +395,17 @@
     drawing.forgetHistory();
     restored = true;
     touch();
+  }
+
+  async function readPicture({ scene, picture }: Sketch): Promise<Picture | undefined> {
+    if (!picture) return;
+    const { width, height } = SHAPES[scene.shape];
+    try {
+      const image = await createImageBitmap(picture.blob, { colorSpaceConversion: 'none' });
+      return image.width === width * SCALE && image.height === height * SCALE ? { count: picture.count, image } : undefined;
+    } catch {
+      return; // The sketch is painted from its strokes then.
+    }
   }
 
   // The first thing a new visitor sees is the opening drawing being drawn, with
@@ -458,19 +504,21 @@
     if (!shown) return;
     const { blob } = shown;
     const { ops, paper } = drawing;
-    const keep = { id: Date.now(), blob, ops: pack(ops), paper, ...scene() };
-    keeps = [{ ...keep, url: URL.createObjectURL(blob) }, ...keeps];
-    void saveKeep(keep);
+    const kept: Keep & { url: string } = { id: Date.now(), blob, paper, ...scene(), ops, url: URL.createObjectURL(blob) };
+    keeps = [kept, ...keeps];
+    const { url: _, ...keep } = { ...kept, ops };
+    // Once it is stored, its photos need not stay decoded.
+    void saveKeep(keep).then((stored) => stored && delete kept.ops);
   }
 
-  /** The keep that was asked for last, while its photos are being decoded. */
+  /** The keep that was asked for last, while its drawing is being read. */
   let returning: Keep | null = null;
 
   async function goBackTo(item: Keep): Promise<void> {
     returning = item;
     let ops: Op[];
     try {
-      ops = await unpack(item.ops);
+      ops = item.ops ?? (await loadKeepOps(item.id));
     } catch (error) {
       sourceError = message(error);
       return;

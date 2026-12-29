@@ -14,8 +14,10 @@ import importlib.util
 import json
 import os
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from math import ceil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional, Dict, Any
 from PIL import Image
 
@@ -24,6 +26,7 @@ from PIL import Image
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file
 
 from app.startup_hygiene import install_warning_filters, normalize_hf_telemetry_env
@@ -35,6 +38,7 @@ install_warning_filters()
 _VENDOR_DIR = Path(__file__).resolve().parent.parent / "StreamDiffusion"
 sys.path[:0] = [str(_VENDOR_DIR), str(_VENDOR_DIR / "src")]
 
+import utils.wrapper as stream_wrapper
 from utils.wrapper import StreamDiffusionWrapper
 from app.availability import describe_models, unavailable_reason
 from app.config import (
@@ -61,6 +65,9 @@ from app.quantization.utils import (
 _T_INDEX_LIST = [35, 45]
 _FRAME_SEED = 2
 _SDXL_STRENGTH = 0.5
+# Models whose published fp16 files equal their fp32 files rounded to fp16, bit
+# for bit, so loading them directly cannot change a picture.
+_FP16_MODELS = {"stabilityai/sd-turbo"}
 
 
 def _acceleration() -> str:
@@ -70,6 +77,55 @@ def _acceleration() -> str:
     if config.acceleration != "none" and importlib.util.find_spec("xformers"):
         return "xformers"
     return "none"  # PyTorch's own scaled_dot_product_attention
+
+
+def _load_file_threaded(path: str, device: str) -> Dict[str, torch.Tensor]:
+    """`load_file`, without one CPU core's copying speed as the limit."""
+    with safe_open(path, "pt", device=device) as f, ThreadPoolExecutor(8) as pool:
+        names = list(f.keys())
+        return dict(zip(names, pool.map(f.get_tensor, names)))
+
+
+def _cached_fp16_pipe(model_id: str, device: str):
+    """Load a model's cached fp16 files and the tiny VAE straight onto the GPU.
+
+    Returns None when they are not all in the cache. `device_map="cuda"` would do
+    the same in one call, but makes transformers query the Hub over 100 times.
+    """
+    from accelerate import init_empty_weights
+    from diffusers import AutoencoderTiny, StableDiffusionPipeline, UNet2DConditionModel
+    from huggingface_hub import hf_hub_download
+    from transformers import CLIPTextConfig, CLIPTextModel
+
+    try:
+        unet_file, text_file = (
+            hf_hub_download(model_id, name, local_files_only=True)
+            for name in (
+                "unet/diffusion_pytorch_model.fp16.safetensors",
+                "text_encoder/model.fp16.safetensors",
+            )
+        )
+        snapshot = Path(unet_file).parent.parent
+        # Published as fp32 only. Rounding it on the GPU avoids a slow pass on a busy CPU.
+        vae = AutoencoderTiny.from_pretrained("madebyollin/taesd", local_files_only=True)
+        vae.to(device).to(torch.float16)
+        # Buffers stay real: CLIP's position ids are computed, not in the file.
+        with init_empty_weights(include_buffers=False):
+            unet = UNet2DConditionModel.from_config(UNet2DConditionModel.load_config(snapshot / "unet"))
+            text_encoder = CLIPTextModel(CLIPTextConfig.from_pretrained(snapshot / "text_encoder"))
+
+        unet.load_state_dict(_load_file_threaded(unet_file, device), assign=True)
+        text_weights = _load_file_threaded(text_file, device)
+        if not hasattr(text_encoder, "text_model"):  # Newer transformers dropped this level
+            text_weights = {k.removeprefix("text_model."): v for k, v in text_weights.items()}
+        text_encoder.load_state_dict(text_weights, assign=True)
+
+        return StableDiffusionPipeline.from_pretrained(
+            snapshot, unet=unet.eval(), text_encoder=text_encoder.eval(), vae=vae
+        ).to(device)
+    except OSError as e:  # Hugging Face raises this for any file missing from the cache
+        print(f"No complete fp16 copy of {model_id} in the cache, loading fp32: {e}")
+        return None
 
 
 class Pipeline:
@@ -414,7 +470,26 @@ class Pipeline:
         )
         if engine_dir is not None:
             kwargs["engine_dir"] = engine_dir
-        return StreamDiffusionWrapper(**kwargs)
+
+        pipe = None
+        if (
+            model_id in _FP16_MODELS
+            and self.dtype == torch.float16
+            and config.use_tiny_vae
+            and acceleration != "tensorrt"  # Untested with its compiler
+        ):
+            pipe = _cached_fp16_pipe(model_id, self.device)
+        if pipe is None:
+            return StreamDiffusionWrapper(**kwargs)
+
+        kwargs["use_tiny_vae"] = False  # The pipe has it already
+        # The wrapper takes no ready-made pipe, so hand it over where it would load one.
+        loader = stream_wrapper.StableDiffusionPipeline
+        stream_wrapper.StableDiffusionPipeline = SimpleNamespace(from_pretrained=lambda _model_id: pipe)
+        try:
+            return StreamDiffusionWrapper(**kwargs)
+        finally:
+            stream_wrapper.StableDiffusionPipeline = loader
 
     def _prepare_stream(self):
         """Run the default prepare() call on the active stream."""

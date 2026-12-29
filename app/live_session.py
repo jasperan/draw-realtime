@@ -11,6 +11,9 @@ Server to client
 Every frame that is not replaced by a newer one gets exactly one answer: its
 picture, or an "error" status with its id in `frame`.
 
+The last status is repeated every few seconds. A page that hears nothing at all
+while it waits for a picture has lost its connection.
+
 Only the newest frame is ever waiting. When the GPU is slower than the hand,
 frames are skipped instead of queued, so the picture never trails the drawing by
 more than the frame being rendered.
@@ -39,6 +42,8 @@ _MAX_FRAME_SIDE = 4096
 _JPEG_QUALITY = 92
 _LOCK_WAIT_SECONDS = 0.25
 _WATCH_SECONDS = 1.0
+# The page gives up after 15 silent seconds, see frontend/src/lib/live.ts.
+_BEAT_SECONDS = 5.0
 # How the live canvas signs the GPU lock.
 LIVE = "live"
 
@@ -100,14 +105,21 @@ class LiveSession:
 
     async def run(self) -> None:
         await self._socket.accept()
-        renderer = asyncio.create_task(self._render_loop())
+        tasks = [asyncio.create_task(self._render_loop()), asyncio.create_task(self._beat())]
         try:
             await self._receive_loop()
         except WebSocketDisconnect:
             pass
         finally:
-            renderer.cancel()
-            await asyncio.gather(renderer, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _beat(self) -> None:
+        while True:
+            await asyncio.sleep(_BEAT_SECONDS)
+            if self._status is not None:
+                await self._socket.send_json(self._status)
 
     async def _receive_loop(self) -> None:
         while True:

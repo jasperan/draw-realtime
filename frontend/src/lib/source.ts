@@ -2,6 +2,8 @@ export type SourceKind = 'draw' | 'camera' | 'clip' | 'screen';
 
 /** A moving picture under the drawing: camera, screen share or a looping clip. */
 export class VideoSource {
+  private closed = false;
+
   private constructor(
     readonly video: HTMLVideoElement,
     readonly mirror: boolean,
@@ -65,7 +67,22 @@ export class VideoSource {
     if (stream instanceof MediaStream) stream.getVideoTracks()[0]?.addEventListener('ended', callback);
   }
 
+  /** Called for every new picture. A shared screen that stands still has none. */
+  onFrame(callback: () => void): void {
+    const { video } = this;
+    // Firefox before 132 cannot tell. There, every repaint counts as a new picture.
+    const wait = (next: () => void) =>
+      'requestVideoFrameCallback' in video ? video.requestVideoFrameCallback(next) : requestAnimationFrame(next);
+    const next = () => {
+      if (this.closed) return;
+      callback();
+      wait(next);
+    };
+    wait(next);
+  }
+
   close(): void {
+    this.closed = true;
     this.video.pause();
     this.video.srcObject = null;
     this.video.removeAttribute('src');

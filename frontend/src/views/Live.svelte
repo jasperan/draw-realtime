@@ -241,7 +241,7 @@
     let failures = 0;
     while (!signal.aborted) {
       const live = active && (source !== null || replaying);
-      if (!active || (!dirty && !live)) {
+      if (!active || !dirty) {
         wake = Promise.withResolvers<void>();
         const proofing = active && staleProofs.length > 0 && document.visibilityState === 'visible';
         const rested = await Promise.race([
@@ -396,6 +396,10 @@
     }
     sourceKind = kind;
     opened?.onEnded(() => setSource('draw'));
+    opened?.onFrame(() => {
+      dirty = true;
+      wake.resolve();
+    });
     touch();
   }
 

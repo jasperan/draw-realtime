@@ -289,16 +289,21 @@ export class Drawing {
     this.checkpoints = this.checkpoints.filter(({ ops }) => ops.every((op, i) => op === this.ops[i]));
     const nearest = this.checkpoints.at(-1);
     const usable = nearest !== undefined && nearest.ops.length > start;
+    const originals: { drawing: Drawing; painted: number }[] = [];
     if (usable) this.stamp(nearest.canvas);
     for (let i = usable ? nearest.ops.length : start; i < this.ops.length; i++) {
       const op = this.ops[i];
       if (op.kind === 'fill' && !this.fills.has(op) && !sameSize(op.sheet, this.size)) {
         // Read back from storage on a sheet of another shape. Paint the drawing
-        // up to here on its own sheet once, to learn what the fill covered.
-        const original = new Drawing(op.sheet, this.paper);
-        original.fills = this.fills;
-        original.ops = this.ops.slice(start, i + 1);
-        original.redraw();
+        // up to here on its own sheet once, to learn what the fill covered. The
+        // next such fill goes on from there.
+        let original = originals.find(({ drawing }) => sameSize(drawing.size, op.sheet));
+        if (!original) {
+          original = { drawing: new Drawing(op.sheet, this.paper), painted: start };
+          original.drawing.fills = this.fills;
+          originals.push(original);
+        }
+        while (original.painted <= i) original.drawing.paint(this.ops[original.painted++]);
       }
       this.paint(op);
       this.checkpoint(i + 1);
@@ -515,14 +520,21 @@ export class Drawing {
   /** The region around a point that has its colour, painted. */
   private findRegion({ x, y, color }: FillOp): HTMLCanvasElement {
     const { width, height } = this.layer;
-    const image = this.ctx.getImageData(0, 0, width, height);
-    const pixels = image.data;
+    const pixels = this.ctx.getImageData(0, 0, width, height).data;
+    const words = new Uint32Array(pixels.buffer);
     const from = this.toPixel(x, y);
     const start = (from.y * width + from.x) * 4;
     const [r, g, b, a] = pixels.slice(start, start + 4);
-    const seen = new Uint8Array(width * height);
+    const word = words[start / 4];
+    const mask = makeCanvas(width, height);
+    const maskCtx = context(mask);
+    const out = maskCtx.createImageData(width, height);
+    // Doubles as the list of pixels that are done, because the paint is opaque.
+    const painted = new Uint32Array(out.data.buffer);
+    const [paint] = new Uint32Array(new Uint8ClampedArray([...parseHex(color), 255]).buffer);
     const matches = (index: number) => {
-      if (seen[index]) return false;
+      if (painted[index] !== 0) return false; // Done, or outside the sheet
+      if (words[index] === word) return true;
       const k = index * 4;
       // Transparent pixels have no colour of their own.
       if (a < 8) return pixels[k + 3] < 128;
@@ -540,9 +552,9 @@ export class Drawing {
       let right = index;
       while (left > row && matches(left - 1)) left--;
       while (right < row + width - 1 && matches(right + 1)) right++;
-      for (let i = left; i <= right; i++) seen[i] = 1;
+      painted.fill(paint, left, right + 1);
       for (const next of [-width, width]) {
-        if (left + next < 0 || left + next >= seen.length) continue;
+        if (left + next < 0 || left + next >= painted.length) continue;
         let open = false;
         for (let i = left + next; i <= right + next; i++) {
           const match = matches(i);
@@ -550,17 +562,6 @@ export class Drawing {
           open = match;
         }
       }
-    }
-    const mask = makeCanvas(width, height);
-    const maskCtx = context(mask);
-    const out = maskCtx.createImageData(width, height);
-    const [fr, fg, fb] = parseHex(color);
-    for (let i = 0; i < seen.length; i++) {
-      if (!seen[i]) continue;
-      out.data[i * 4] = fr;
-      out.data[i * 4 + 1] = fg;
-      out.data[i * 4 + 2] = fb;
-      out.data[i * 4 + 3] = 255;
     }
     maskCtx.putImageData(out, 0, 0);
     return mask;

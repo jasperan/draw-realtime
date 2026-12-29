@@ -383,6 +383,19 @@ class TestListOutputs:
         assert "broken.mp4" not in filenames
 
 
+def test_lists_are_compressed_and_videos_are_not(client, mock_deps):
+    mock_deps["processor"].get_all_jobs.return_value = [{"prompt": "a boat"}] * 100
+    jobs = client.get("/api/jobs")
+    assert jobs.headers["content-encoding"] == "gzip"
+    assert len(jobs.json()["jobs"]) == 100
+
+    (mock_deps["processor"].outputs_dir / "clip.mp4").write_bytes(b"\x00" * 4096)
+    video = client.get("/api/output/clip.mp4", headers={"Range": "bytes=0-2047"})
+    assert video.status_code == 206
+    assert "content-encoding" not in video.headers
+    assert len(video.content) == 2048
+
+
 # ---------------------------------------------------------------------------
 # GET /api/output-thumbnail/{filename}
 # ---------------------------------------------------------------------------

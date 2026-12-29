@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Form, WebSocket
 from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
@@ -275,6 +276,23 @@ async def _preload_model(_app: FastAPI):
     loading.cancel()
 
 
+class _CompressText(GZipMiddleware):
+    """gzip for lists, scripts and styles.
+
+    Videos and pictures pass untouched: they would not get smaller, and players ask
+    for byte ranges of the file as it is.
+    """
+
+    _LISTS = {"/api/outputs", "/api/videos", "/api/jobs", "/api/multistyle/jobs", "/api/settings"}
+
+    async def __call__(self, scope, receive, send) -> None:
+        path = scope.get("path", "")
+        if path in self._LISTS or (path.startswith("/assets/") and path.endswith((".js", ".css"))):
+            await super().__call__(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
 class App:
     """Main application class."""
 
@@ -285,7 +303,9 @@ class App:
         self._setup_static()
 
     def _setup_middleware(self):
-        """Configure CORS middleware."""
+        """Configure compression, CORS and the check of who is asking."""
+        self.app.add_middleware(_CompressText, compresslevel=6)
+
         # This API is unauthenticated and can spawn ffmpeg/CUDA jobs, so it
         # must not be readable by arbitrary web pages: a wildcard origin
         # (or wildcard + credentials, which browsers only tolerate by

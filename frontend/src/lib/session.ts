@@ -14,7 +14,9 @@ export type Scene = {
   seed: number;
 };
 
-export type Keep = Scene & { id: number; blob: Blob; ops: Op[]; paper: string };
+/** `ops` stay packed until somebody goes back to the keep. A photo takes up to a
+ *  hundred times the memory once it is decoded. */
+export type Keep = Scene & { id: number; blob: Blob; ops: PackedOp[]; paper: string };
 export type Sketch = { scene: Scene; ops: Op[]; paper: string };
 
 // Every keep has a record of its own, so two open tabs add to one collection
@@ -59,9 +61,13 @@ async function write(name: StoreName, use: (store: IDBObjectStore) => IDBRequest
 }
 
 // Browsers can store a file but not a decoded bitmap.
-const pack = (ops: Op[]) => ops.map((op) => (op.kind === 'image' ? { kind: op.kind, file: op.file } : op));
+export type PackedOp = Exclude<Op, { kind: 'image' }> | { kind: 'image'; file: Blob };
 
-function unpack(ops: ReturnType<typeof pack>): Promise<Op[]> {
+export function pack(ops: Op[]): PackedOp[] {
+  return ops.map((op) => (op.kind === 'image' ? { kind: op.kind, file: op.file } : op));
+}
+
+export function unpack(ops: PackedOp[]): Promise<Op[]> {
   return Promise.all(
     ops.map(async (op) => (op.kind === 'image' ? { ...op, image: await createImageBitmap(op.file) } : op)),
   );
@@ -72,7 +78,7 @@ export function saveSketch({ scene, ops, paper }: Sketch): Promise<void> {
 }
 
 export function saveKeep(keep: Keep): Promise<void> {
-  return write('keeps', (store) => store.put({ ...keep, ops: pack(keep.ops) }));
+  return write('keeps', (store) => store.put(keep));
 }
 
 export function deleteKeep(id: number): Promise<void> {
@@ -87,7 +93,6 @@ export async function loadSketch(): Promise<Sketch | null> {
 
 /** Newest first. */
 export async function loadKeeps(): Promise<Keep[]> {
-  const stored: Keep[] = await access('keeps', 'readonly', (store) => store.getAll());
-  const keeps = await Promise.all(stored.map(async (keep) => ({ ...keep, ops: await unpack(keep.ops) })));
+  const keeps: Keep[] = await access('keeps', 'readonly', (store) => store.getAll());
   return keeps.reverse();
 }

@@ -83,6 +83,7 @@ fi
 if has_command npm; then
     if [[ -d frontend/node_modules ]]; then
         run_check "frontend types" npm run check --prefix frontend
+        run_check "frontend tests" npm test --prefix frontend
         run_check "frontend build" npm run build --prefix frontend
     else
         skip_check "frontend build" "frontend/node_modules is missing; run npm ci --prefix frontend"

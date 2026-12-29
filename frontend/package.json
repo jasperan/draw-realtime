@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "node --test tests/*.test.js",
     "preview": "vite preview"
   },
   "devDependencies": {

@@ -208,6 +208,7 @@ uv sync                                  # with test tools
 uv run pytest                            # no GPU needed
 uv run ruff check
 npm run check --prefix frontend          # types
+npm test --prefix frontend               # drawing and undo
 npm run build --prefix frontend          # the server serves the build
 ./scripts/verify.sh                      # all of it
 ```

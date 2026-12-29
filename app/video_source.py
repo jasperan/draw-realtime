@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.clip import probe_clip
 from app.config import config
-from app.library import VIDEO_EXTENSIONS
+from app.library import VIDEO_EXTENSIONS, probe_cache
 
 
 def get_available_videos() -> List[dict]:
@@ -16,31 +16,18 @@ def get_available_videos() -> List[dict]:
         videos_dir.mkdir(parents=True, exist_ok=True)
         return []
 
-    videos = []
-
-    for f in sorted(videos_dir.iterdir()):
-        if not f.is_file() or f.suffix.lower() not in VIDEO_EXTENSIONS:
-            continue
-
-        metadata = _read_video_metadata(f)
-        if metadata:
-            videos.append(metadata)
-
-    return videos
+    files = [f for f in sorted(videos_dir.iterdir()) if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS]
+    facts = probe_cache(videos_dir, _read_video_metadata).read(files)
+    return [{"name": f.name, "path": str(f), **facts[f]} for f in files if f in facts]
 
 
 def _read_video_metadata(video_path: Path) -> Optional[dict]:
-    """Return listing metadata for a readable video, otherwise None."""
+    """Length and frame rate of a readable video, otherwise None."""
     try:
         clip = probe_clip(str(video_path))
     except ValueError:
         return None
-    return {
-        "name": video_path.name,
-        "path": str(video_path),
-        "duration": round(clip.seconds, 1),
-        "fps": round(clip.fps, 1),
-    }
+    return {"duration": round(clip.seconds, 1), "fps": round(clip.fps, 1)}
 
 
 def get_video_path(filename: str) -> Optional[str]:

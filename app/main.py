@@ -31,7 +31,7 @@ from app.config import (
     PROMPT_PRESETS,
     config,
 )
-from app.library import VIDEO_EXTENSIONS, expire_uploads, read_note, remove_note, slug
+from app.library import VIDEO_EXTENSIONS, expire_uploads, probe_cache, read_note, remove_note, slug
 from app.live_session import LiveSession
 from app.pipeline import get_pipeline, gpu_lock, loaded_pipeline
 from app.video_source import get_available_videos, get_video_path
@@ -618,8 +618,11 @@ class App:
             thumbnails_dir = outputs_dir.parent / "thumbnails"
             thumbnails_dir.mkdir(exist_ok=True)
 
+            files = list(outputs_dir.glob("*.mp4"))
+            probed = probe_cache(outputs_dir, _probe_video_metadata).read(files)
+
             outputs = []
-            for filepath in outputs_dir.glob("*.mp4"):
+            for filepath in files:
                 try:
                     stat = filepath.stat()
                     size_bytes = stat.st_size
@@ -628,7 +631,7 @@ class App:
                     if size_bytes < 1000:
                         continue
 
-                    metadata = _probe_video_metadata(filepath)
+                    metadata = probed.get(filepath)
                     if metadata is None:
                         continue
 

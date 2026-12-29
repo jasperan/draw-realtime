@@ -1,27 +1,29 @@
 @import '@fontsource-variable/archivo/wdth.css';
 
 /*
- * An animator's bench. Surfaces are exactly neutral greys, so the interface
- * never tints how you judge a picture. Two pencils carry meaning: non-photo
- * blue is always your input, red is recording and trouble.
+ * An animator's bench with the room lights off. Surfaces are exactly neutral
+ * greys, so the interface never tints how you judge a picture. Two pencils
+ * carry meaning: non-photo blue is always your input, red is recording and
+ * trouble. `--blue` is the fill under text, `--blue-ink` is the text.
  */
 :root {
-  --bench: #c9c9c9;
-  --bench-deep: #b5b5b5;
-  --panel: #dcdcdc;
-  --panel-up: #ebebeb;
-  --paper: #fcfcfc;
+  --bench: #111111;
+  --bench-deep: #0a0a0a;
+  --panel: #1a1a1a;
+  --panel-up: #2e2e2e;
+  --panel-top: #3a3a3a;
+  --paper: #242424;
 
-  --ink: #191919;
-  --ink-2: #3d3d3d;
-  --ink-3: #505050;
+  --ink: #ededed;
+  --ink-2: #c2c2c2;
+  --ink-3: #9c9c9c;
 
-  --blue: #9bd8f2;
-  --blue-ink: #0b5a7c;
-  --red: #b92d1a;
+  --blue: #23688a;
+  --blue-ink: #8fd3f2;
+  --red: #ff7a66;
 
-  --line: rgb(0 0 0 / 0.14);
-  --line-strong: rgb(0 0 0 / 0.3);
+  --line: rgb(255 255 255 / 0.1);
+  --line-strong: rgb(255 255 255 / 0.32);
 
   --radius: 4px;
   --ease: cubic-bezier(0.2, 0.8, 0.3, 1);
@@ -30,7 +32,7 @@
   background: var(--bench);
   font: 400 14px/20px 'Archivo Variable', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 *,
@@ -121,7 +123,7 @@ button:disabled {
 }
 
 .button:hover:not(:disabled) {
-  background: var(--paper);
+  background: var(--panel-top);
 }
 
 .button:active:not(:disabled) {
@@ -163,7 +165,7 @@ button:disabled {
 }
 
 .icon:hover:not(:disabled) {
-  background: rgb(0 0 0 / 0.08);
+  background: rgb(255 255 255 / 0.1);
   color: var(--ink);
 }
 
@@ -212,7 +214,7 @@ button:disabled {
   padding: 8px 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  background: var(--paper);
+  background: var(--bench);
   resize: none;
 }
 

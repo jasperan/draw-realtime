@@ -465,7 +465,7 @@
       half.width = size.width;
       half.height = size.height;
       drawing.compose(half.getContext('2d')!, source ? paintSource : undefined);
-      ctx.fillStyle = '#c9c9c9';
+      ctx.fillStyle = '#111111';
       ctx.fillRect(0, 0, width * 2, height);
       drawContain(ctx, half, 0, width, height);
       drawContain(ctx, renderCanvas, width, width, height);

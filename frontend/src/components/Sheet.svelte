@@ -31,8 +31,8 @@
     padding: 0 8px 8px;
     background: var(--paper);
     box-shadow:
-      0 1px 2px rgb(0 0 0 / 0.2),
-      0 6px 16px rgb(0 0 0 / 0.08);
+      0 1px 2px rgb(0 0 0 / 0.5),
+      0 8px 24px rgb(0 0 0 / 0.45);
   }
 
   /* The steel bar runs the width of the bench, under every sheet. */
@@ -44,8 +44,8 @@
     right: -100vw;
     left: -100vw;
     height: 14px;
-    background: linear-gradient(#e2e2e2, #b0b0b0 30%, #8f8f8f);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+    background: linear-gradient(#565656, #3a3a3a 30%, #282828);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
   }
 
   header {
@@ -81,10 +81,10 @@
   .pegs i {
     height: 10px;
     border-radius: 5px;
-    background: linear-gradient(#ffffff, #a8a8a8 45%, #7e7e7e);
+    background: linear-gradient(#d6d6d6, #8c8c8c 45%, #5e5e5e);
     box-shadow:
-      0 0 0 1px #5a5a5a,
-      0 0 0 2.5px #cfcfcf;
+      0 0 0 1px #0a0a0a,
+      0 0 0 2.5px #3a3a3a;
   }
 
   .slot {

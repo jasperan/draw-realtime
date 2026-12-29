@@ -168,7 +168,7 @@
   }
 
   dialog::backdrop {
-    background: rgb(40 40 40 / 0.8);
+    background: rgb(0 0 0 / 0.8);
   }
 
   dialog video {

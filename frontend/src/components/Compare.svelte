@@ -160,7 +160,7 @@
     inset: 0 auto 0 var(--split);
     width: 2px;
     margin-left: -1px;
-    background: var(--paper);
+    background: var(--ink);
     box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35);
     cursor: ew-resize;
   }

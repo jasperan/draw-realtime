@@ -60,6 +60,14 @@ class Context {
   }
 
   setTransform(...transform) { this.#transform = transform; }
+  translate(x, y) {
+    const [a, b, c, d, e, f] = this.#transform;
+    this.#transform = [a, b, c, d, a * x + e, d * y + f];
+  }
+  scale(x, y) {
+    const [a, b, c, d, e, f] = this.#transform;
+    this.#transform = [a * x, b, c, d * y, e, f];
+  }
   getTransform() {
     const [a, , , d, e, f] = this.#transform;
     return { transformPoint: ({ x, y }) => ({ x: a * x + e, y: d * y + f }) };
@@ -73,7 +81,6 @@ class Context {
     Context.lastRead = [...this.#canvas.content];
     return { data: new Uint8ClampedArray(width * height * 4).fill(255) };
   }
-  createImageData(width, height) { return { data: new Uint8ClampedArray(width * height * 4) }; }
   putImageData() { this.#canvas.content = [digest(['region', Context.lastRead])]; }
 }
 
@@ -84,6 +91,9 @@ let Drawing;
 
 before(async () => {
   globalThis.document = { createElement: () => new Canvas() };
+  globalThis.ImageData = class {
+    constructor(width, height) { this.data = new Uint8ClampedArray(width * height * 4); }
+  };
   vite = await createServer({ configFile: false, logLevel: 'error', server: { middlewareMode: true, ws: false } });
   ({ Drawing } = await vite.ssrLoadModule('/src/lib/drawing.ts'));
 });

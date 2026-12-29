@@ -111,8 +111,10 @@ def get_pipeline(first_model: str = DEFAULT_MODEL) -> Pipeline:
                 _import_error = f"Could not load the model libraries: {e}"
                 raise RuntimeError(_import_error) from e
             _import_error = None
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            _pipeline = Pipeline(first_model, device=device)
+            if torch.cuda.is_available():
+                _pipeline = Pipeline(first_model)
+            else:  # Processors are several times slower at half precision.
+                _pipeline = Pipeline(first_model, device="cpu", dtype=torch.float32)
         return _pipeline
 
 

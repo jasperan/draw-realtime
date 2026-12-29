@@ -34,7 +34,7 @@ from app.config import (
 )
 from app.gpu import get_pipeline, gpu_lock, import_error, loaded_pipeline
 from app.library import VIDEO_EXTENSIONS, expire_uploads, probe_cache, read_note, remove_note, slug
-from app.live_session import LiveSession
+from app.live_session import LiveSession, warm_up
 from app.video_source import get_available_videos, get_video_path
 from app.video_processor import get_processor
 from app.multistyle import get_multistyle_processor, STYLES as MULTISTYLE_STYLES
@@ -274,6 +274,11 @@ async def _preload_model(_app: FastAPI):
             get_pipeline()
         except RuntimeError:
             logger.exception("The server runs without a model")
+            return
+        try:
+            warm_up()
+        except RuntimeError:  # CUDA errors. The canvas reports its own.
+            logger.exception("The first picture will take longer")
 
     loading = asyncio.create_task(asyncio.to_thread(load))
     yield

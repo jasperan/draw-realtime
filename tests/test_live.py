@@ -13,8 +13,10 @@ import pytest
 import torch
 from PIL import Image, ImageDraw
 
+from app.config import DEFAULT_MODEL
 from app.live import LiveParams, clip_grid, fit_size, output_size, timesteps_for
 from app.live_engine import LiveEngine
+from app.live_session import LiveSession, warm_up
 
 FRAME_ID = struct.Struct("<I")
 
@@ -409,3 +411,28 @@ def test_the_last_status_is_repeated(monkeypatch, request):
     monkeypatch.setattr("app.live_session._BEAT_SECONDS", 0.05)
     socket = request.getfixturevalue("socket")
     assert _status(socket, "ready") == _status(socket, "ready")
+
+
+def test_warm_up_leaves_the_gpu_to_somebody_who_draws(monkeypatch):
+    sizes = []
+
+    class Engine:
+        def render(self, image, params):
+            sizes.append(image.size)
+
+    pipeline = SimpleNamespace(
+        device="cuda",
+        live_engine=Engine(),
+        get_current_model=lambda: DEFAULT_MODEL,
+        live_engine_for=lambda key: None,
+    )
+    monkeypatch.setattr("app.live_session.loaded_pipeline", lambda: pipeline)
+    monkeypatch.setattr("app.live_session.get_pipeline", lambda: pipeline)
+
+    warm_up()
+    assert sizes == [(512, 512), (640, 448), (448, 640)]
+
+    sizes.clear()
+    monkeypatch.setattr(LiveSession, "connected", 1)
+    warm_up()
+    assert sizes == [(512, 512)]

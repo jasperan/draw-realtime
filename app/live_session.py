@@ -46,6 +46,8 @@ _VISIT_WAIT_SECONDS = 10.0
 _WATCH_SECONDS = 1.0
 # The page gives up after 15 silent seconds, see frontend/src/lib/live.ts.
 _BEAT_SECONDS = 5.0
+# The shapes of the page's canvas, the first one being the one it opens with.
+_SHEET_SIZES = ((512, 512), (640, 448), (448, 640))
 # How the live canvas signs the GPU lock.
 LIVE = "live"
 
@@ -100,6 +102,23 @@ def _with_live_engine(model_key: str, use):
         return use(pipeline.live_engine)
 
 
+def warm_up() -> None:
+    """Render once in every sheet shape. The first picture in a shape takes several
+    times as long as the next, which nobody should have to wait for."""
+    pipeline = loaded_pipeline()
+    if pipeline is None or pipeline.device != "cuda":
+        return
+    for index, size in enumerate(_SHEET_SIZES):
+        # Somebody who already draws is served first, and only needs their own shape.
+        if index and LiveSession.connected:
+            return
+        blank = Image.new("RGB", size)
+        try:
+            _with_live_engine(DEFAULT_MODEL, lambda engine: engine.render(blank, LiveParams()))
+        except (GpuBusy, ModelUnavailable):
+            return
+
+
 def _render_jpeg(settings: LiveSettings, encoded: bytes) -> tuple[bytes, float]:
     image = Image.open(io.BytesIO(encoded))
     if max(image.size) > _MAX_FRAME_SIDE:
@@ -120,6 +139,8 @@ def _render_jpeg(settings: LiveSettings, encoded: bytes) -> tuple[bytes, float]:
 class LiveSession:
     """One connected canvas."""
 
+    connected = 0
+
     def __init__(self, websocket: WebSocket):
         self._socket = websocket
         self._settings = LiveSettings()
@@ -129,12 +150,14 @@ class LiveSession:
 
     async def run(self) -> None:
         await self._socket.accept()
+        LiveSession.connected += 1
         tasks = [asyncio.create_task(self._render_loop()), asyncio.create_task(self._beat())]
         try:
             await self._receive_loop()
         except WebSocketDisconnect:
             pass
         finally:
+            LiveSession.connected -= 1
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

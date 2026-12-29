@@ -35,6 +35,11 @@ const SCALE = 2;
 const BOARD = 512;
 const FILL_TOLERANCE = 40;
 const HISTORY = 200;
+/** Ops between two pictures of the sheet: close together where the next undo goes,
+ *  and further apart as far back as history reaches. That makes nine pictures of
+ *  about 4 MB at most. */
+const NEAR = 10;
+const FAR = 50;
 
 function sameSize(a: Size, b: Size): boolean {
   return a.width === b.width && a.height === b.height;
@@ -127,6 +132,9 @@ export class Drawing {
   /** What each fill covered, on the sheet it was made on. The ops before a
    *  committed op never change, so undo need not search the pixels again. */
   private fills = new WeakMap<Op, HTMLCanvasElement>();
+  /** The sheet after its first ops, for some counts of them, fewest first. Going
+   *  back starts from one of these instead of from an empty sheet. */
+  private checkpoints: { ops: Op[]; canvas: HTMLCanvasElement }[] = [];
   private playing: AbortController | null = null;
   /** The sheet as it was when the current shape was begun. */
   private held: HTMLCanvasElement | null = null;
@@ -166,6 +174,7 @@ export class Drawing {
     this.size = size;
     this.layer.width = size.width * SCALE;
     this.layer.height = size.height * SCALE;
+    this.checkpoints = [];
     this.redraw();
   }
 
@@ -175,6 +184,7 @@ export class Drawing {
     this.remember();
     this.ops = [...this.ops, op];
     if (!alreadyPainted) this.paint(op);
+    this.checkpoint(this.ops.length);
   }
 
   undo(): void {
@@ -247,8 +257,10 @@ export class Drawing {
     this.ops = moment.ops;
     this.paper = moment.paper;
     moment.swap?.();
-    if (added) this.paint(this.ops.at(-1)!);
-    else this.redraw();
+    if (added) {
+      this.paint(this.ops.at(-1)!);
+      this.checkpoint(this.ops.length);
+    } else this.redraw();
   }
 
   /** Keep the sheet as it is, to preview a shape on top of it. */
@@ -274,7 +286,11 @@ export class Drawing {
     this.wipe();
     // Nothing before the last clear can be visible.
     const start = this.ops.findLastIndex((op) => op.kind === 'clear') + 1;
-    for (let i = start; i < this.ops.length; i++) {
+    this.checkpoints = this.checkpoints.filter(({ ops }) => ops.every((op, i) => op === this.ops[i]));
+    const nearest = this.checkpoints.at(-1);
+    const usable = nearest !== undefined && nearest.ops.length > start;
+    if (usable) this.stamp(nearest.canvas);
+    for (let i = usable ? nearest.ops.length : start; i < this.ops.length; i++) {
       const op = this.ops[i];
       if (op.kind === 'fill' && !this.fills.has(op) && !sameSize(op.sheet, this.size)) {
         // Read back from storage on a sheet of another shape. Paint the drawing
@@ -285,7 +301,18 @@ export class Drawing {
         original.redraw();
       }
       this.paint(op);
+      this.checkpoint(i + 1);
     }
+  }
+
+  /** Keep a picture of the sheet, which now shows the first `count` ops. */
+  private checkpoint(count: number): void {
+    const useful = (n: number) => n % NEAR === 0 && this.ops.length - n < (n % FAR ? FAR : HISTORY + FAR);
+    if (!useful(count)) return;
+    const canvas = makeCanvas(this.layer.width, this.layer.height);
+    context(canvas, true).drawImage(this.layer, 0, 0);
+    this.checkpoints = this.checkpoints.filter(({ ops }) => useful(ops.length));
+    this.checkpoints.push({ ops: this.ops.slice(0, count), canvas });
   }
 
   /**

@@ -203,46 +203,43 @@ def _probe_video_metadata(video_path: Path) -> Optional[dict]:
 
 def _generate_video_thumbnail(video_path: Path, thumbnail_path: Path) -> bool:
     """Generate a thumbnail from the first usable frame of a video."""
-    commands = (
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_path),
-            "-vf",
-            "thumbnail,scale=320:-1",
-            "-frames:v",
-            "1",
-            str(thumbnail_path),
-        ],
-        [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_path),
-            "-vf",
-            "scale=320:-1",
-            "-frames:v",
-            "1",
-            str(thumbnail_path),
-        ],
-    )
+    # Under a name of its own until it is complete, because a visitor may ask for the
+    # same thumbnail meanwhile.
+    partial = thumbnail_path.with_name(f".{uuid.uuid4().hex}.jpg")
+    try:
+        for filters in ("thumbnail,scale=320:-1", "scale=320:-1"):
+            command = ["ffmpeg", "-y", "-i", str(video_path), "-vf", filters, "-frames:v", "1", str(partial)]
+            try:
+                result = subprocess.run(command, capture_output=True, timeout=10)
+            except Exception:
+                continue
+            if result.returncode == 0 and partial.exists() and partial.stat().st_size > 0:
+                partial.replace(thumbnail_path)
+                return True
+        return False
+    finally:
+        _remove_if_exists(partial)
 
-    for command in commands:
-        if thumbnail_path.exists():
-            _remove_if_exists(thumbnail_path)
-        try:
-            result = subprocess.run(command, capture_output=True, timeout=10)
-        except Exception:
-            continue
 
-        if result.returncode == 0 and thumbnail_path.exists() and thumbnail_path.stat().st_size > 0:
-            return True
+def _thumbnail_for(video_path: Path) -> Optional[Path]:
+    """The thumbnail of an output, made if it is missing or older than the video."""
+    thumbnails_dir = video_path.parent.parent / "thumbnails"
+    thumbnails_dir.mkdir(exist_ok=True)
+    thumbnail_path = thumbnails_dir / f"{video_path.stem}.jpg"
+    try:
+        if thumbnail_path.stat().st_mtime >= video_path.stat().st_mtime:
+            return thumbnail_path
+    except FileNotFoundError:
+        pass
+    return thumbnail_path if _generate_video_thumbnail(video_path, thumbnail_path) else None
 
-    if thumbnail_path.exists() and thumbnail_path.stat().st_size == 0:
-        _remove_if_exists(thumbnail_path)
 
-    return False
+def _prepare_thumbnails(job) -> None:
+    """Make the thumbnails of a finished job before somebody opens the library."""
+    outputs = [job.output_path] if hasattr(job, "output_path") else [*job.completed_outputs, job.grid_output]
+    for output in outputs:
+        if output and Path(output).exists():
+            _thumbnail_for(Path(output))
 
 
 # Request/Response models
@@ -410,7 +407,9 @@ class App:
                 allowed = ", ".join(e[1:] for e in VIDEO_EXTENSIONS)
                 raise HTTPException(status_code=400, detail=f"Not a video this app reads. Use {allowed}")
 
-            expire_uploads(processor.uploads_dir, {job.input_path for job in processor.jobs.values()})
+            # Files are read and written on other threads, or every open canvas stands still.
+            in_use = {job.input_path for job in processor.jobs.values()}
+            await asyncio.to_thread(expire_uploads, processor.uploads_dir, in_use)
 
             # The prefix keeps two uploads of the same name apart.
             safe_filename = f"{str(uuid.uuid4())[:8]}_{slug(file.filename)}{ext}"
@@ -435,7 +434,7 @@ class App:
                                         f"File too large. Maximum: {MAX_UPLOAD_SIZE // (1024 * 1024)} MB"
                                     ),
                                 )
-                            buffer.write(chunk)
+                            await asyncio.to_thread(buffer.write, chunk)
                 finally:
                     await file.close()
             except HTTPException:
@@ -443,7 +442,7 @@ class App:
                 raise
 
             try:
-                clip = probe_clip(str(upload_path))
+                clip = await asyncio.to_thread(probe_clip, str(upload_path))
             except ValueError:
                 _remove_if_exists(upload_path)
                 raise HTTPException(status_code=400, detail="Could not read video file")
@@ -499,6 +498,7 @@ class App:
 
             pipeline = await asyncio.to_thread(get_pipeline)
             background_tasks.add_task(processor.process_job, job.job_id, pipeline)
+            background_tasks.add_task(_prepare_thumbnails, job)
 
             return JSONResponse(job.to_dict())
 
@@ -539,6 +539,7 @@ class App:
 
             pipeline = await asyncio.to_thread(get_pipeline)
             background_tasks.add_task(processor.process_generate_job, job.job_id, pipeline)
+            background_tasks.add_task(_prepare_thumbnails, job)
 
             return JSONResponse(job.to_dict())
 
@@ -697,23 +698,14 @@ class App:
             if not video_path.exists():
                 raise HTTPException(status_code=404, detail="Video not found")
 
-            thumbnails_dir = processor.outputs_dir.parent / "thumbnails"
-            thumbnails_dir.mkdir(exist_ok=True)
-            thumbnail_name = filename.rsplit(".", 1)[0] + ".jpg"
-            thumbnail_path = thumbnails_dir / thumbnail_name
-
-            # Regenerate if missing or the video is newer than the thumbnail.
-            if not thumbnail_path.exists() or video_path.stat().st_mtime > thumbnail_path.stat().st_mtime:
-                if not _generate_video_thumbnail(video_path, thumbnail_path):
-                    raise HTTPException(status_code=404, detail="Thumbnail not found")
-
-            if not thumbnail_path.exists() or thumbnail_path.stat().st_size == 0:
+            thumbnail_path = _thumbnail_for(video_path)
+            if thumbnail_path is None:
                 raise HTTPException(status_code=404, detail="Thumbnail not found")
 
             return FileResponse(
                 path=str(thumbnail_path),
                 media_type="image/jpeg",
-                filename=thumbnail_name,
+                filename=thumbnail_path.name,
             )
 
         @self.app.delete("/api/output/{filename}")
@@ -770,6 +762,7 @@ class App:
 
             pipeline = await asyncio.to_thread(get_pipeline)
             background_tasks.add_task(multistyle.process_job, job.job_id, pipeline)
+            background_tasks.add_task(_prepare_thumbnails, job)
 
             return JSONResponse(job.to_dict())
 

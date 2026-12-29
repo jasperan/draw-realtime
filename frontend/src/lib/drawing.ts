@@ -29,6 +29,9 @@ type Moment = {
 
 export type Size = { width: number; height: number };
 
+/** The pixels a fill covered, cut out of its sheet at `x`, `y`. */
+type Mask = { canvas: HTMLCanvasElement; x: number; y: number };
+
 /** Canvas pixels per sheet pixel, so strokes stay crisp when shown large. */
 const SCALE = 2;
 /** Ops live on a square board of this size. Every sheet shows a crop of it. */
@@ -131,7 +134,7 @@ export class Drawing {
   private ctx: CanvasRenderingContext2D;
   /** What each fill covered, on the sheet it was made on. The ops before a
    *  committed op never change, so undo need not search the pixels again. */
-  private fills = new WeakMap<Op, HTMLCanvasElement>();
+  private fills = new WeakMap<Op, Mask>();
   /** The sheet after its first ops, for some counts of them, fewest first. Going
    *  back starts from one of these instead of from an empty sheet. */
   private checkpoints: { ops: Op[]; canvas: HTMLCanvasElement }[] = [];
@@ -498,27 +501,34 @@ export class Drawing {
       this.fills.set(op, mask);
     }
     const { ctx } = this;
-    const { width, height } = op.sheet;
-    const zoom = Math.max(width, height) / BOARD;
-    // The mask, where its sheet lay on the board.
-    const place = (dx: number, dy: number) =>
-      ctx.drawImage(mask, (BOARD - width / zoom) / 2 + dx, (BOARD - height / zoom) / 2 + dy, width / zoom, height / zoom);
-    const pixel = 1 / (SCALE * this.zoom);
+    const { canvas, x, y } = mask;
     ctx.save();
-    // On its own sheet the mask fits pixel for pixel and must stay sharp.
-    ctx.imageSmoothingEnabled = !sameSize(op.sheet, this.size);
-    place(0, 0);
+    const ownSheet = sameSize(op.sheet, this.size);
+    if (ownSheet) {
+      // Here the mask fits pixel for pixel and must stay sharp.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+    } else {
+      // Elsewhere it goes where its sheet lay on the board.
+      const zoom = Math.max(op.sheet.width, op.sheet.height) / BOARD;
+      ctx.translate((BOARD - op.sheet.width / zoom) / 2, (BOARD - op.sheet.height / zoom) / 2);
+      ctx.scale(1 / (SCALE * zoom), 1 / (SCALE * zoom));
+      ctx.imageSmoothingEnabled = true;
+    }
+    // One pixel of this sheet, measured in pixels of the mask.
+    const pixel = ownSheet ? 1 : Math.max(op.sheet.width, op.sheet.height) / Math.max(this.size.width, this.size.height);
+    ctx.drawImage(canvas, x, y);
     // Slip the fill a little under its neighbours as well. Their antialiased
     // edges would otherwise leave a halo.
     ctx.globalCompositeOperation = 'destination-over';
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
-      place(dx * pixel, dy * pixel);
+      ctx.drawImage(canvas, x + dx * pixel, y + dy * pixel);
     }
     ctx.restore();
   }
 
   /** The region around a point that has its colour, painted. */
-  private findRegion({ x, y, color }: FillOp): HTMLCanvasElement {
+  private findRegion({ x, y, color }: FillOp): Mask {
     const { width, height } = this.layer;
     const pixels = this.ctx.getImageData(0, 0, width, height).data;
     const words = new Uint32Array(pixels.buffer);
@@ -526,11 +536,10 @@ export class Drawing {
     const start = (from.y * width + from.x) * 4;
     const [r, g, b, a] = pixels.slice(start, start + 4);
     const word = words[start / 4];
-    const mask = makeCanvas(width, height);
-    const maskCtx = context(mask);
-    const out = maskCtx.createImageData(width, height);
+    const out = new ImageData(width, height);
     // Doubles as the list of pixels that are done, because the paint is opaque.
     const painted = new Uint32Array(out.data.buffer);
+    let [minX, maxX, minY, maxY] = [width, -1, height, -1];
     const [paint] = new Uint32Array(new Uint8ClampedArray([...parseHex(color), 255]).buffer);
     const matches = (index: number) => {
       if (painted[index] !== 0) return false; // Done, or outside the sheet
@@ -553,6 +562,10 @@ export class Drawing {
       while (left > row && matches(left - 1)) left--;
       while (right < row + width - 1 && matches(right + 1)) right++;
       painted.fill(paint, left, right + 1);
+      minX = Math.min(minX, left - row);
+      maxX = Math.max(maxX, right - row);
+      minY = Math.min(minY, row / width);
+      maxY = Math.max(maxY, row / width);
       for (const next of [-width, width]) {
         if (left + next < 0 || left + next >= painted.length) continue;
         let open = false;
@@ -563,8 +576,15 @@ export class Drawing {
         }
       }
     }
-    maskCtx.putImageData(out, 0, 0);
-    return mask;
+    // A whole sheet would take 4 MB for every fill. The margin keeps the edges as
+    // they are where the mask is scaled.
+    const corner = { x: Math.max(0, minX - 2), y: Math.max(0, minY - 2) };
+    const canvas = makeCanvas(
+      Math.max(1, Math.min(width, maxX + 3) - corner.x),
+      Math.max(1, Math.min(height, maxY + 3) - corner.y),
+    );
+    context(canvas).putImageData(out, -corner.x, -corner.y);
+    return { canvas, ...corner };
   }
 }
 

@@ -28,7 +28,17 @@
   import { Drawing, drawContain, drawCover, makeCanvas, type Op, type Size } from '../lib/drawing';
   import { useOnClip } from '../lib/handoff.svelte';
   import { LiveStream, type LiveResult, type LiveSettings, type LiveStatus } from '../lib/live';
-  import { deleteKeep, loadKeeps, loadSketch, saveKeep, saveSketch, type Keep, type Scene } from '../lib/session';
+  import {
+    deleteKeep,
+    loadKeeps,
+    loadSketch,
+    pack,
+    saveKeep,
+    saveSketch,
+    unpack,
+    type Keep,
+    type Scene,
+  } from '../lib/session';
   import { VideoSource, type SourceKind } from '../lib/source';
   import { FIRST_STARTER, STARTERS, type Starter } from '../lib/starters';
 
@@ -421,16 +431,29 @@
     if (!shown) return;
     const { blob } = shown;
     const { ops, paper } = drawing;
-    const keep = { id: Date.now(), blob, ops, paper, ...scene() };
+    const keep = { id: Date.now(), blob, ops: pack(ops), paper, ...scene() };
     keeps = [{ ...keep, url: URL.createObjectURL(blob) }, ...keeps];
     void saveKeep(keep);
   }
 
-  function goBackTo(item: Keep): void {
+  /** The keep that was asked for last, while its photos are being decoded. */
+  let returning: Keep | null = null;
+
+  async function goBackTo(item: Keep): Promise<void> {
+    returning = item;
+    let ops: Op[];
+    try {
+      ops = await unpack(item.ops);
+    } catch (error) {
+      sourceError = message(error);
+      return;
+    }
+    if (returning !== item) return;
+    returning = null;
     setSource('draw');
     const swap = swapScene();
     setScene(item);
-    drawing.load(item.ops, item.paper, swap);
+    drawing.load(ops, item.paper, swap);
     touch();
   }
 

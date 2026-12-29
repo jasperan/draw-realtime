@@ -5,7 +5,11 @@
 
   let { settings }: { settings: Settings } = $props();
 
-  let outputs = $state<Output[] | null>(null);
+  // A long library fills in behind the first cards instead of holding them up.
+  const CARDS_AT_ONCE = 40;
+
+  let outputs = $state.raw<Output[] | null>(null);
+  let filled = $state(CARDS_AT_ONCE);
   let error = $state('');
   let playing = $state<Output | null>(null);
   let dialog: HTMLDialogElement;
@@ -20,6 +24,12 @@
     }
   }
   void load();
+
+  $effect(() => {
+    if (!outputs || filled >= outputs.length) return;
+    const next = setTimeout(() => (filled += CARDS_AT_ONCE));
+    return () => clearTimeout(next);
+  });
 
   function percent(value: number | undefined): string {
     return String(Math.round((value ?? 0) * 100));
@@ -58,7 +68,7 @@
     <p class="note">Nothing rendered yet. Clips you render land here, and in the outputs folder on disk.</p>
   {:else if outputs}
     <div class="grid">
-      {#each outputs as output (output.filename)}
+      {#each outputs.slice(0, filled) as output (output.filename)}
         <article>
           <button class="thumb" type="button" aria-label="Play {output.filename}" onclick={() => open(output)}>
             <img src={output.thumbnail} alt="" loading="lazy" />
@@ -108,6 +118,9 @@
     display: grid;
     grid-template-rows: auto 1fr auto;
     gap: 8px;
+    /* Cards far off the screen cost nothing until they come near it. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 280px;
   }
 
   .thumb {

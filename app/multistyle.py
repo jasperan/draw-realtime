@@ -1,6 +1,5 @@
 """Multi-style FLUX video generator with LLaVA preprocessing."""
 
-import asyncio
 import base64
 import json
 import os
@@ -21,7 +20,7 @@ from app.config import MODELS, config
 from app.gpu import gpu_lock
 from app.library import clip_title, write_note
 from app.live import clip_grid, output_size
-from app.video_processor import JobCancelled
+from app.video_processor import JobCancelled, run_in_job_worker
 
 _FLUX_PIPELINE_TYPES = {"flux", "flux-quantized", "flux-4bit"}
 
@@ -354,12 +353,12 @@ class MultiStyleProcessor:
             return None
 
     async def process_job(self, job_id: str, pipeline) -> bool:
-        """Async entry point. Dispatches the blocking body to a worker
-        thread so the event loop stays responsive to status polling."""
+        """Async entry point. Dispatches the blocking body to the job
+        worker so the event loop stays responsive to status polling."""
         job = self.jobs.get(job_id)
         if not job:
             return False
-        return await asyncio.to_thread(self.run_job, job, pipeline)
+        return await run_in_job_worker(self.run_job, job, pipeline)
 
     def run_job(self, job: MultiStyleJob, pipeline) -> bool:
         """Blocking body of process_job. Runs in a worker thread, holds

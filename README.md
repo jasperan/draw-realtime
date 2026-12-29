@@ -21,7 +21,7 @@ cd draw-realtime
 ./start.sh
 ```
 
-Open <http://localhost:7860>. The first start installs the packages, builds the page and downloads about 5 GB of weights. The page opens before the model is ready and says what it is waiting for.
+Open <http://localhost:7860>. The first start installs the packages, builds the page and downloads about 2.5 GB of weights. The page opens before the model is ready and says what it is waiting for.
 
 ## Film
 
@@ -182,7 +182,7 @@ Browsers allow the camera and screen sharing only on `localhost` or HTTPS. For a
 
 ## Known limits
 
-- One model and one job at a time. While a clip renders, the live canvas takes turns with it if both use the same model. Otherwise it waits and says so.
+- One job at a time. The live canvas takes turns with it. If the job needs another model and the GPU has no room for both, the canvas waits and says so.
 - Uploads are deleted a week after they were last rendered. Results stay until you delete them.
 - SD-Turbo likes to sign its paintings. The scribble in a corner is an invented signature, not a real one.
 - Text, hands and small faces come out badly. That is the model's size showing.

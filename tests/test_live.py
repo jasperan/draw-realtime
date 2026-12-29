@@ -151,6 +151,9 @@ class _Pipeline:
     def get_current_model(self):
         return self.model
 
+    def live_engine_for(self, key):
+        return self.live_engine if key == self.model else None
+
     def load_model(self, key):
         self.load_error = "No weights"
         return False

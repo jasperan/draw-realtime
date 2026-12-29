@@ -26,6 +26,8 @@ class ModelConfig(BaseModel):
     guidance_scale: Optional[float] = None  # Per-model guidance scale
     width: Optional[int] = None  # Per-model output width (overrides config.width)
     height: Optional[int] = None  # Per-model output height (overrides config.height)
+    # GPU memory it takes to load and run. None: unknown, so it gets the GPU to itself.
+    vram_gb: Optional[float] = None
     # Quantization-specific fields
     base_model: str = ""  # For quantized models: the base model key
     quantized_path: str = ""  # Path to quantized weights
@@ -48,6 +50,7 @@ MODELS: Dict[str, ModelConfig] = {
         use_lcm_lora=False,
         description="Fastest. Drives the live canvas and is the default for clips",
         pipeline_type="streamdiffusion",
+        vram_gb=4,
     ),
     "sd15-lcm": ModelConfig(
         id="stable-diffusion-v1-5/stable-diffusion-v1-5",
@@ -55,6 +58,7 @@ MODELS: Dict[str, ModelConfig] = {
         use_lcm_lora=True,
         description="Stable Diffusion 1.5 with the LCM LoRA, four-step family",
         pipeline_type="streamdiffusion",
+        vram_gb=4,
     ),
     "hyper-sdxl": ModelConfig(
         id="stabilityai/stable-diffusion-xl-base-1.0",
@@ -70,6 +74,7 @@ MODELS: Dict[str, ModelConfig] = {
         name="FLUX.2 klein 4B",
         description="The best pictures for clips, seconds per frame. Needs 18 GB free",
         pipeline_type="flux",
+        vram_gb=18,
         num_inference_steps=4,
         guidance_scale=1.0,
         width=512,
@@ -113,6 +118,7 @@ MODELS: Dict[str, ModelConfig] = {
         name="FLUX.2 klein 4-bit",
         description="The best pictures for clips, seconds per frame. Needs 7 GB free",
         pipeline_type="flux-4bit",
+        vram_gb=7,
         num_inference_steps=4,
         guidance_scale=1.0,
         width=512,

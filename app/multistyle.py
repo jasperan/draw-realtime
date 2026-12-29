@@ -24,15 +24,12 @@ from app.video_processor import JobCancelled, run_in_job_worker
 
 _FLUX_PIPELINE_TYPES = {"flux", "flux-quantized", "flux-4bit"}
 
-# Full-precision FLUX.2 klein with its text encoder, plus room to work.
-_FULL_FLUX_BYTES = 18 * 1024**3
-
 
 def flux_model_that_fits() -> str:
     """Full precision when the GPU has room for it, otherwise the 4-bit build."""
     import torch
 
-    if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] < _FULL_FLUX_BYTES:
+    if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] < MODELS["flux2-klein"].vram_gb * 1024**3:
         return "flux-klein-4bit"
     return "flux2-klein"
 
@@ -283,6 +280,7 @@ class MultiStyleProcessor:
                 if job.cancel_requested:
                     raise JobCancelled
                 writer.write(output)
+                gpu_lock.pause()
                 job.total_frames = max(job.total_frames, index)
                 job.style_progress = 100.0 * index / job.total_frames
                 job.overall_progress = (style_index * 100 + job.style_progress) / len(STYLES)
@@ -361,55 +359,58 @@ class MultiStyleProcessor:
         return await run_in_job_worker(self.run_job, job, pipeline)
 
     def run_job(self, job: MultiStyleJob, pipeline) -> bool:
-        """Blocking body of process_job. Runs in a worker thread, holds
-        the GPU for the entire run so concurrent video-to-video
-        jobs can't swap the FLUX model out mid-stream."""
+        """Blocking body of process_job. Runs in a worker thread.
+
+        Holds the GPU while it renders, so concurrent video-to-video jobs can't
+        swap the FLUX model out mid-stream. A live canvas gets its turn in between.
+        """
         job.started_at = time.time()
 
-        with gpu_lock.hold("styles"):
-            try:
-                if job.cancel_requested:
-                    raise JobCancelled
-                # Phase 1: Describe the video, unless the user already did.
-                if not job.description:
-                    job.status = MultiStyleStatus.ANALYZING
-                    print("Analyzing video with LLaVA...")
-                    job.description = self.analyze_video_with_llava(job.input_path)
-                print(f"Description: {job.description}")
+        try:
+            if job.cancel_requested:
+                raise JobCancelled
+            # Phase 1: Describe the video, unless the user already did.
+            if not job.description:
+                job.status = MultiStyleStatus.ANALYZING
+                print("Analyzing video with LLaVA...")
+                job.description = self.analyze_video_with_llava(job.input_path)
+            print(f"Description: {job.description}")
 
-                # Phase 2: Render every style.
+            # Phase 2: Render every style.
+            with gpu_lock.hold("styles", shares=True):
                 job.status = MultiStyleStatus.GENERATING
                 for i, (style_slug, style_desc) in enumerate(STYLES):
                     output_path = self.generate_style_video(job, pipeline, style_slug, style_desc, i)
                     job.completed_outputs.append(output_path)
                     print(f"  Completed: {os.path.basename(output_path)}")
+                model = pipeline.get_current_model()
 
-                # Phase 3: Build the comparison grid.
-                grid_path = self.create_comparison_grid(job)
-                if grid_path:
-                    job.grid_output = grid_path
-                    self._note(job, grid_path, "five styles", pipeline.get_current_model())
-                    print(f"Grid created: {os.path.basename(grid_path)}")
+            # Phase 3: Build the comparison grid.
+            grid_path = self.create_comparison_grid(job)
+            if grid_path:
+                job.grid_output = grid_path
+                self._note(job, grid_path, "five styles", model)
+                print(f"Grid created: {os.path.basename(grid_path)}")
 
-                job.status = MultiStyleStatus.COMPLETED
-                job.completed_at = time.time()
-                job.overall_progress = 100.0
-                return True
+            job.status = MultiStyleStatus.COMPLETED
+            job.completed_at = time.time()
+            job.overall_progress = 100.0
+            return True
 
-            except JobCancelled:
-                job.status = MultiStyleStatus.CANCELLED
-                job.completed_at = time.time()
-                return False
+        except JobCancelled:
+            job.status = MultiStyleStatus.CANCELLED
+            job.completed_at = time.time()
+            return False
 
-            except Exception as e:
-                job.status = MultiStyleStatus.FAILED
-                job.error = str(e)
-                job.completed_at = time.time()
-                print(f"Multi-style processing error: {e}")
-                import traceback
+        except Exception as e:
+            job.status = MultiStyleStatus.FAILED
+            job.error = str(e)
+            job.completed_at = time.time()
+            print(f"Multi-style processing error: {e}")
+            import traceback
 
-                traceback.print_exc()
-                return False
+            traceback.print_exc()
+            return False
 
     @staticmethod
     def _note(job: MultiStyleJob, path: str, style: str, model: str) -> None:

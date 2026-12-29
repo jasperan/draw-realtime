@@ -41,8 +41,8 @@ _RESULT_HEADER = struct.Struct("<If")
 _MAX_FRAME_SIDE = 4096
 _JPEG_QUALITY = 92
 _LOCK_WAIT_SECONDS = 0.25
-# Longer than a clip needs for one frame.
-_VISIT_WAIT_SECONDS = 2.0
+# Longer than a job needs from one pause to the next, FLUX on a busy GPU included.
+_VISIT_WAIT_SECONDS = 10.0
 _WATCH_SECONDS = 1.0
 # The page gives up after 15 silent seconds, see frontend/src/lib/live.ts.
 _BEAT_SECONDS = 5.0
@@ -60,12 +60,15 @@ class ModelUnavailable(Exception):
 
 def _is_loaded(model_key: str) -> bool:
     pipeline = loaded_pipeline()
-    return pipeline is not None and pipeline.get_current_model() == model_key
+    return pipeline is not None and (
+        pipeline.get_current_model() == model_key or pipeline.live_engine_for(model_key) is not None
+    )
 
 
 def _can_visit(model_key: str) -> bool:
     """Whether a job is running that lets this canvas render between its frames."""
-    return gpu_lock.shares and _is_loaded(model_key) and loaded_pipeline().live_engine is not None
+    pipeline = loaded_pipeline()
+    return gpu_lock.shares and pipeline is not None and pipeline.live_engine_for(model_key) is not None
 
 
 def _with_live_engine(model_key: str, use):
@@ -73,9 +76,18 @@ def _with_live_engine(model_key: str, use):
     pipeline = get_pipeline()
     if _can_visit(model_key):
         with gpu_lock.visit(_VISIT_WAIT_SECONDS):
-            if not _can_visit(model_key):  # Another job began during the wait
+            engine = pipeline.live_engine_for(model_key)
+            if engine is None:  # Another job began during the wait
                 raise GpuBusy(gpu_lock.holder)
-            return use(pipeline.live_engine)
+            try:
+                return use(engine)
+            except RuntimeError as e:
+                if engine is pipeline.live_engine or "out of memory" not in str(e):
+                    raise
+            # Too little memory for two models after all. Wait for the job instead.
+            del engine
+            pipeline.unpark()
+            raise GpuBusy(gpu_lock.holder)
     with gpu_lock.hold(LIVE, timeout=_LOCK_WAIT_SECONDS):
         if model_key not in MODELS:
             raise ModelUnavailable(f"Unknown model: {model_key}")

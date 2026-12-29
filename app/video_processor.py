@@ -5,10 +5,11 @@ import logging
 import os
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Optional, Dict
+from typing import Callable, Optional, Dict
 from PIL import Image
 
 from app.clip import ClipWriter, probe_clip, read_frames, render_aligned
@@ -41,6 +42,16 @@ _FINISHED = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 class JobCancelled(Exception):
     """Raised inside a worker when its job was cancelled."""
+
+
+# Jobs run one at a time anyway, since each holds the GPU. On asyncio's shared pool
+# every queued job would block a thread that live tabs and requests need.
+_job_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job")
+
+
+async def run_in_job_worker(body: Callable[..., bool], *args) -> bool:
+    """Run a blocking job body after the jobs queued before it."""
+    return await asyncio.get_running_loop().run_in_executor(_job_worker, body, *args)
 
 
 def _remove_paths(*paths: str) -> None:
@@ -218,14 +229,14 @@ class VideoProcessor:
     async def process_generate_job(self, job_id: str, pipeline) -> bool:
         """Async entry point for a MonarchRT text-to-video job.
 
-        Runs the blocking body (CUDA inference, cv2, ffmpeg) inside
-        asyncio.to_thread so the FastAPI event loop stays responsive for
-        status polling and new uploads while a job is in flight.
+        Runs the blocking body (CUDA inference, cv2, ffmpeg) on the job
+        worker so the FastAPI event loop stays responsive for status
+        polling and new uploads while a job is in flight.
         """
         job = self.jobs.get(job_id)
         if not job:
             return False
-        return await asyncio.to_thread(self.run_generate_job, job, pipeline)
+        return await run_in_job_worker(self.run_generate_job, job, pipeline)
 
     def run_generate_job(self, job: "ProcessingJob", pipeline) -> bool:
         """Blocking body of process_generate_job. Runs in a worker thread.
@@ -274,13 +285,13 @@ class VideoProcessor:
         """Async entry point for a video-to-video job.
 
         The blocking per-frame work (cv2 reads, model inference, preview
-        writes, ffmpeg re-encode) runs in asyncio.to_thread so the event
+        writes, ffmpeg re-encode) runs on the job worker so the event
         loop stays free to serve /api/job/* polling while a job is running.
         """
         job = self.jobs.get(job_id)
         if not job:
             return False
-        return await asyncio.to_thread(self.run_job, job, pipeline)
+        return await run_in_job_worker(self.run_job, job, pipeline)
 
     def run_job(self, job: "ProcessingJob", pipeline) -> bool:
         """Blocking body of process_job. Runs in a worker thread.

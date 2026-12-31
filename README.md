@@ -1,6 +1,6 @@
 # draw-realtime
 
-Draw with flat shapes on the left. A diffusion model paints the picture on the right while you work. It runs on your own GPU.
+Draw with flat shapes on the left. A diffusion model paints the picture on the right while you work. It runs on your own NVIDIA GPU, under Linux.
 
 ![The live canvas: a castle and a dragon are drawn from flat shapes while an oil painting of them appears next to it, then the same drawing in other media](docs/media/live.webp)
 

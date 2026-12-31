@@ -12,12 +12,17 @@
 
   let view = $state<View>(viewFromHash());
   let status = $state<LiveStatus>({ state: 'connecting' });
+  let offline = $state(false);
   let loading = $state(loadSettings());
   // Text to video needs a separate install. Without it there is nothing to show.
   let canWrite = $state(false);
 
   async function loadSettings(): Promise<Settings> {
-    const settings = await request<Settings>('/api/settings');
+    offline = false;
+    const settings = await request<Settings>('/api/settings').catch((error) => {
+      offline = true;
+      throw error;
+    });
     canWrite = Object.values(settings.models).some((model) => model.task === 'text-to-video' && !model.unavailable);
     return settings;
   }
@@ -32,10 +37,12 @@
   function show(): void {
     view = viewFromHash();
     opened[view] = true;
+    scrollTo(0, 0);
     for (const video of document.querySelectorAll('main video')) (video as HTMLVideoElement).pause();
   }
 
   const says = $derived.by(() => {
+    if (offline) return 'Not connected';
     switch (status.state) {
       case 'connecting':
         return 'Connecting';
@@ -53,6 +60,10 @@
 
 <svelte:window onhashchange={show} />
 
+<svelte:head>
+  <title>{view === 'live' ? 'draw-realtime' : `${VIEWS[view]} · draw-realtime`}</title>
+</svelte:head>
+
 <header>
   <h1>draw-realtime</h1>
   <nav aria-label="Views">
@@ -62,11 +73,13 @@
       {/if}
     {/each}
   </nav>
-  <p class={['status', { trouble: status.state === 'error' }]} role="status" title={says}>{says}</p>
+  <p class={['status', { trouble: offline || status.state === 'error' }]} role="status" title={says}>{says}</p>
 </header>
 
 <main>
-  {#await loading then settings}
+  {#await loading}
+    <p class="offline note patience">Connecting to the server</p>
+  {:then settings}
     <!-- Views stay mounted once opened, so looking elsewhere never costs a
          drawing or the progress of a render. The library reloads on each visit. -->
     <div hidden={view !== 'live'}><Live {settings} active={view === 'live'} bind:status /></div>
@@ -76,7 +89,7 @@
     {#if view === 'library'}<LibraryView {settings} />{/if}
   {:catch error}
     <div class="offline">
-      <p class="trouble">{message(error)}</p>
+      <p class="trouble" role="alert">{message(error)}</p>
       <button class="button" type="button" onclick={() => (loading = loadSettings())}>
         Try again
       </button>

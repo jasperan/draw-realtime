@@ -62,10 +62,20 @@
     { tool: 'pick', name: 'Pick a colour', key: 'I', icon: Pipette },
   ];
   const BRUSHES = [6, 16, 36, 72];
-  const COLOURS = [
-    '#191919', '#fbf6ef', '#7a7f86', '#7b5238', '#c03a2b', '#ea942c',
-    '#f2cf63', '#4a5e35', '#7fae4e', '#3f6b96', '#8fc4e0', '#7d6f9c',
-  ];
+  const COLOURS = {
+    '#191919': 'Black',
+    '#fbf6ef': 'White',
+    '#7a7f86': 'Grey',
+    '#7b5238': 'Brown',
+    '#c03a2b': 'Red',
+    '#ea942c': 'Orange',
+    '#f2cf63': 'Yellow',
+    '#4a5e35': 'Dark green',
+    '#7fae4e': 'Green',
+    '#3f6b96': 'Blue',
+    '#8fc4e0': 'Light blue',
+    '#7d6f9c': 'Violet',
+  };
   const SOURCES: { kind: SourceKind; name: string }[] = [
     { kind: 'draw', name: 'Draw' },
     { kind: 'camera', name: 'Camera' },
@@ -78,6 +88,7 @@
   const GRAIN_FOR_VIDEO = 0.35;
 
   const NARROW = matchMedia('(max-width: 560px)');
+  const CALM = matchMedia('(prefers-reduced-motion: reduce)');
   const SAVE_AFTER_MS = 600;
   const SLOW_STORAGE_MS = 1500;
   /** A picture of the sketch is stored too once painting it takes about this long. */
@@ -101,7 +112,7 @@
 
   let tool = $state<Tool>('brush');
   let brushSize = $state(16);
-  let color = $state(COLOURS[4]);
+  let color = $state('#c03a2b');
   // Two sheets do not fit next to each other on a phone.
   let stacked = $state(NARROW.matches);
   let overlay = $state(0.35);
@@ -413,7 +424,7 @@
   $effect(() => {
     if (status.state !== 'ready' || !restored || opened) return;
     opened = true;
-    if (!drawing.canUndo) void untrack(replay);
+    if (!drawing.canUndo && !CALM.matches) void untrack(replay);
   });
 
   async function replay(): Promise<void> {
@@ -533,6 +544,7 @@
   }
 
   function discard(item: Keep & { url: string }): void {
+    if (!confirm('Remove this picture? Its drawing and settings go with it')) return;
     URL.revokeObjectURL(item.url);
     keeps = keeps.filter(({ id }) => id !== item.id);
     void deleteKeep(item.id);
@@ -681,11 +693,12 @@
     </div>
 
     <div class="colours">
-      {#each COLOURS as swatch (swatch)}
+      {#each Object.entries(COLOURS) as [swatch, name] (swatch)}
         <button
           type="button"
           style:background={swatch}
-          aria-label="Colour {swatch}"
+          title={name}
+          aria-label={name}
           aria-pressed={color === swatch}
           onclick={() => {
             color = swatch;
@@ -761,7 +774,7 @@
           <button type="button" title="Go back to this one" onclick={() => goBackTo(item)}>
             <img src={item.url} alt="Kept: {item.subject}" />
           </button>
-          <button class="remove" type="button" aria-label="Remove" onclick={() => discard(item)}><X size={14} /></button>
+          <button class="remove" type="button" title="Remove" aria-label="Remove: {item.subject}" onclick={() => discard(item)}><X size={14} /></button>
         </figure>
       {/each}
     </div>
@@ -808,7 +821,7 @@
           <label class="overlay">Drawing on top<input type="range" min="0" max="1" step="0.01" bind:value={overlay} /></label>
         {/if}
       </div>
-      {#if sourceError}<p class="trouble">{sourceError}</p>{/if}
+      {#if sourceError}<p class="trouble" role="alert">{sourceError}</p>{/if}
     </div>
 
     <Mediums mediums={settings.mediums} bind:selected={medium} {proofs} stale={staleProofs} />
@@ -1013,6 +1026,11 @@
     background: none !important;
   }
 
+  /* The drawing lies on top of the render, and must not lie on top of this. */
+  .stacked .waiting {
+    z-index: 2;
+  }
+
   /* One strip of controls is enough for two sheets on the same pegs. */
   .stacked .bench :global(.sheet:nth-child(2) h2),
   .stacked .bench :global(.sheet:nth-child(2) .actions) {
@@ -1089,6 +1107,12 @@
   figure:hover .remove,
   .remove:focus-visible {
     opacity: 1;
+  }
+
+  @media (hover: none) {
+    .remove {
+      opacity: 1;
+    }
   }
 
   .console {
@@ -1242,10 +1266,6 @@
       grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
     }
 
-    .remove {
-      opacity: 1;
-    }
-
     .console,
     .dials {
       grid-template-columns: minmax(0, 1fr);
@@ -1288,13 +1308,30 @@
       flex: 1 0 100%;
     }
 
+    .brushes {
+      flex: 1 0 100%;
+      justify-content: center;
+    }
+
     .colours {
-      grid-template-columns: repeat(12, 18px);
-      gap: 4px;
+      flex: 1;
+      max-width: 420px;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 3px;
+    }
+
+    .well {
+      width: 40px;
     }
 
     .colours button {
       height: 28px;
+    }
+  }
+
+  @media (max-width: 359px) {
+    .colours {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
     }
   }
 </style>

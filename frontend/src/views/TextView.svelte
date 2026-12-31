@@ -56,7 +56,7 @@
         <button class="button primary" type="submit" disabled={!prompt.trim()}>Render video</button>
       {/if}
     </form>
-    {#if runner.running}<progress max="100" value={job?.progress || undefined}></progress>{/if}
+    {#if runner.running}<progress max="100" aria-label="Render progress" value={job?.progress || undefined}></progress>{/if}
     {#if job?.status === 'completed'}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video src="/api/output/{encodeURIComponent(job.output_filename)}" controls loop autoplay muted playsinline></video>
@@ -73,7 +73,7 @@
       says how to install MonarchRT. Restart the server afterwards.
     </p>
   {/if}
-  {#if runner.error}<p class="trouble">{runner.error}</p>{/if}
+  {#if runner.error}<p class="trouble" role="alert">{runner.error}</p>{/if}
 </div>
 
 <style>
@@ -102,8 +102,7 @@
     grid-column: 1 / -1;
   }
 
-  video,
-  progress {
+  video {
     display: block;
     width: 100%;
   }

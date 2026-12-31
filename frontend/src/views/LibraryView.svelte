@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, Trash2 } from '@lucide/svelte';
+  import { Download, Trash2, X } from '@lucide/svelte';
   import { clock, message, request, type Output, type Settings } from '../lib/api';
   import { useOnClip } from '../lib/handoff.svelte';
 
@@ -11,12 +11,15 @@
   let outputs = $state.raw<Output[] | null>(null);
   let filled = $state(CARDS_AT_ONCE);
   let error = $state('');
+  /** The file that would not go, and why. */
+  let kept = $state<{ filename: string; why: string } | null>(null);
   let playing = $state<Output | null>(null);
   let dialog: HTMLDialogElement;
 
   const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
   async function load() {
+    error = '';
     try {
       outputs = (await request<{ outputs: Output[] }>('/api/outputs')).outputs;
     } catch (failure) {
@@ -52,21 +55,28 @@
 
   async function remove(output: Output) {
     if (!confirm(`Delete ${output.filename}? The file is removed from disk`)) return;
+    kept = null;
     try {
       await request(`/api/output/${encodeURIComponent(output.filename)}`, { method: 'DELETE' });
       outputs = outputs?.filter(({ filename }) => filename !== output.filename) ?? null;
     } catch (failure) {
-      error = message(failure);
+      kept = { filename: output.filename, why: message(failure) };
     }
   }
 </script>
 
 <div class="page">
   <h2 class="title">Library</h2>
-  {#if error}<p class="trouble">{error}</p>{/if}
-  {#if outputs?.length === 0}
-    <p class="note">Nothing rendered yet. Clips you render land here, and in the outputs folder on disk.</p>
-  {:else if outputs}
+  {#if error}
+    <p class="trouble" role="alert">{error}</p>
+    <button class="button retry" type="button" onclick={load}>Try again</button>
+  {:else if !outputs}
+    <p class="note patience">Reading the outputs folder</p>
+  {:else if outputs.length === 0}
+    <p class="note">
+      Nothing rendered yet. Clips you <a href="#clip">render</a> land here, and in the outputs folder on disk.
+    </p>
+  {:else}
     <div class="grid">
       {#each outputs.slice(0, filled) as output (output.filename)}
         <article>
@@ -81,12 +91,13 @@
               {day.format(new Date(output.created_at))}, {output.width} × {output.height}, {output.size_human}
             </p>
           </div>
+          {#if kept?.filename === output.filename}<p class="trouble" role="alert">Not deleted. {kept.why}</p>{/if}
           <div class="actions">
             {#if output.made_with?.source && !output.made_with.style}
               <button class="again" type="button" onclick={() => useOnClip(output.made_with!)}>Use these settings</button>
             {/if}
-            <a class="icon" href="/api/output/{encodeURIComponent(output.filename)}" download={output.filename} aria-label="Save"><Download size={16} /></a>
-            <button class="icon" type="button" aria-label="Delete" onclick={() => remove(output)}><Trash2 size={16} /></button>
+            <a class="icon" href="/api/output/{encodeURIComponent(output.filename)}" download={output.filename} title="Save" aria-label="Save {output.filename}"><Download size={16} /></a>
+            <button class="icon" type="button" title="Delete" aria-label="Delete {output.filename}" onclick={() => remove(output)}><Trash2 size={16} /></button>
           </div>
         </article>
       {/each}
@@ -94,8 +105,12 @@
   {/if}
 </div>
 
-<dialog bind:this={dialog} onclose={() => (playing = null)} onclick={(event) => event.target === dialog && dialog.close()}>
+<dialog bind:this={dialog} aria-label={playing?.filename} onclose={() => (playing = null)} onclick={(event) => event.target === dialog && dialog.close()}>
   {#if playing}
+    <div class="bar">
+      <p>{playing.made_with?.prompt || playing.filename}</p>
+      <button class="icon" type="button" title="Close (Esc)" aria-label="Close" onclick={() => dialog.close()}><X size={18} /></button>
+    </div>
     <!-- svelte-ignore a11y_media_has_caption -->
     <video src="/api/output/{encodeURIComponent(playing.filename)}" controls loop playsinline></video>
   {/if}
@@ -108,6 +123,14 @@
     padding: 32px 24px;
   }
 
+  .note a {
+    color: var(--blue-ink);
+  }
+
+  .retry {
+    justify-self: start;
+  }
+
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -116,7 +139,8 @@
 
   article {
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto 1fr;
+    grid-auto-rows: auto;
     gap: 8px;
     /* Cards far off the screen cost nothing until they come near it. */
     content-visibility: auto;
@@ -150,7 +174,7 @@
   h3 {
     font-weight: 500;
     overflow-wrap: anywhere;
-    text-wrap: pretty;
+    text-wrap: balance;
   }
 
   .actions {
@@ -177,7 +201,22 @@
     max-height: 90dvh;
     padding: 0;
     border: 0;
-    background: none;
+    background: var(--panel);
+    overflow: hidden;
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 4px 4px 12px;
+  }
+
+  .bar p {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   dialog::backdrop {
@@ -187,6 +226,7 @@
   dialog video {
     display: block;
     max-width: 100%;
-    max-height: 90dvh;
+    max-height: calc(90dvh - 44px);
+    margin: 0 auto;
   }
 </style>

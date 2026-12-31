@@ -11,6 +11,8 @@ Draw with flat shapes on the left. A diffusion model paints the picture on the r
 - **One slider that matters.** Strength decides how far the model may move from your drawing.
 - **Whole clips too.** The same media redraw a video file from the browser, the command line or the API. The result keeps its shape, frame rate and sound.
 
+**[See it paint a rocket launch](https://jasperan.github.io/draw-realtime/)**, replayed in your browser. No GPU needed for that.
+
 ## Install
 
 You need Linux, an NVIDIA GPU, `ffmpeg`, [uv](https://docs.astral.sh/uv/) and Node.js 20.19 or newer. SD-Turbo uses about 3 GB of GPU memory.
@@ -25,9 +27,9 @@ Open <http://localhost:7860>. The first start installs the packages, builds the 
 
 ## Film
 
-[![A Saturn V launch, half of it repainted in oil and half as a woodblock print](docs/media/film.webp)](docs/media/film.mp4)
+[![A Saturn V launch next to its live oil painting](docs/media/film.webp)](docs/media/film.mp4)
 
-<sub>Fifty seconds, with music. Every painting in it came out of this app's engine. Launch footage: NASA.</sub>
+<sub>Fifty-eight seconds, with music. Every painting in it came out of this app's engine. Launch footage: NASA.</sub>
 
 ## Draw
 

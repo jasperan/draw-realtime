@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#111111" />
+    <title>draw-realtime: draw flat shapes, get a painting</title>
+    <meta name="description" content="Draw flat shapes or play a clip, and a diffusion model paints it next to you on your own GPU. Replay real recordings here." />
+    <meta property="og:title" content="draw-realtime" />
+    <meta property="og:description" content="Draw flat shapes or play a clip, and a diffusion model paints it next to you on your own GPU." />
+    <meta property="og:image" content="https://jasperan.github.io/draw-realtime/media/card.jpg" />
+    <meta property="og:url" content="https://jasperan.github.io/draw-realtime/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="media/archivo.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="name" href="./">draw-realtime</a>
+      <nav>
+        <a href="#film">Film</a>
+        <a href="#install">Install</a>
+        <a class="button" href="https://github.com/jasperan/draw-realtime">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="intro">
+        <h1>Draw flat shapes or play a clip. Your GPU paints it as you go.</h1>
+      </section>
+
+      <section class="bench" aria-label="Replay of a live session">
+        <div class="bar">
+          <div class="choice" role="group" aria-label="What goes in">
+            <button type="button" data-kind="launch" aria-pressed="true">Saturn V launch</button>
+            <button type="button" data-kind="rocket" aria-pressed="false">Rocket drawing</button>
+          </div>
+          <p class="speed"><span id="rate"></span><span id="trip"></span></p>
+        </div>
+
+        <div class="sheets">
+          <figure class="sheet mine">
+            <figcaption><span id="mine-title">Your clip</span><i class="pegs" aria-hidden="true"></i></figcaption>
+            <canvas id="mine" role="img" aria-label="The input"></canvas>
+          </figure>
+          <figure class="sheet">
+            <figcaption><span>Render</span><i class="pegs" aria-hidden="true"></i></figcaption>
+            <canvas id="render" role="img" aria-label="The painting the app sent back"></canvas>
+          </figure>
+        </div>
+
+        <div class="transport">
+          <button type="button" class="icon" id="play" aria-label="Play"></button>
+          <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position in the recording" />
+          <output id="clock"></output>
+        </div>
+
+        <div class="media" id="media" role="group" aria-label="Medium"></div>
+
+        <div class="about">
+          <p class="prompt" id="prompt"></p>
+          <p class="quiet">This page replays recordings, because the model needs a GPU. Each input played at normal speed into the running app on an NVIDIA A10, and every picture appears here when it arrived there. <span id="credit">Launch footage: NASA.</span></p>
+        </div>
+        <noscript><video src="media/launch-oil.mp4" controls muted playsinline></video></noscript>
+      </section>
+
+      <section id="film" class="film">
+        <h2>The film</h2>
+        <video src="media/film.mp4" poster="media/film.webp" controls preload="none" playsinline></video>
+        <p class="quiet">58 seconds, with music. Every painting in it came out of this app.</p>
+      </section>
+
+      <section id="install" class="install">
+        <div>
+          <h2>Run it on your own drawings</h2>
+          <p>You need Linux, an NVIDIA GPU, ffmpeg, <a href="https://docs.astral.sh/uv/">uv</a> and Node.js 20.19 or newer. The default model uses about 3 GB of GPU memory.</p>
+          <p>Then draw, or point it at a camera, a clip or a shared screen. It all runs on your own machine.</p>
+        </div>
+        <div class="code">
+          <pre><code id="commands">git clone https://github.com/jasperan/draw-realtime.git
+cd draw-realtime
+./start.sh</code></pre>
+          <button type="button" class="button" id="copy">Copy</button>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <a href="https://github.com/jasperan/draw-realtime/blob/main/docs/ENGINE.md">How the engine works</a>
+      <a href="https://github.com/jasperan/draw-realtime/blob/main/LICENSE">Apache 2.0</a>
+      <a href="https://github.com/jasperan">jasperan</a>
+    </footer>
+  </body>
+</html>

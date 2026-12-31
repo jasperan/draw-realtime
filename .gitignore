@@ -210,6 +210,8 @@ videos/
 !videos/.gitkeep
 *.mp4
 !docs/media/*.mp4
+!pages/media/*.mp4
+pages/media/film.*
 *.avi
 *.mov
 *.mkv

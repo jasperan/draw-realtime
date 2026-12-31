@@ -18,7 +18,7 @@ Draw with flat shapes on the left. A diffusion model paints the picture on the r
 For the command line, install the PyPI package with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv tool install --python 3.12 draw-realtime
+uv tool install --python 3.12 jasperan-draw-realtime
 draw-realtime --help
 draw-realtime clip input.mp4 -p "a dog in a meadow" --medium oil
 ```

@@ -1,5 +1,5 @@
 [project]
-name = "draw-realtime"
+name = "jasperan-draw-realtime"
 version = "1.0.0"
 description = "Draw, film or drop in a clip and watch a diffusion model redraw it on your own GPU"
 readme = "README.md"

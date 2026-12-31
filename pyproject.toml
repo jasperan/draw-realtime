@@ -4,7 +4,15 @@ version = "1.0.0"
 description = "Draw, film or drop in a clip and watch a diffusion model redraw it on your own GPU"
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = [
     "torch>=2.6,<2.7",
     "torchvision>=0.21,<0.22",
@@ -27,6 +35,24 @@ dependencies = [
     "omegaconf",
     "rich"
 ]
+
+[project.urls]
+Homepage = "https://jasperan.github.io/draw-realtime/"
+Repository = "https://github.com/jasperan/draw-realtime"
+Issues = "https://github.com/jasperan/draw-realtime/issues"
+
+[project.scripts]
+draw-realtime = "app.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["app", "StreamDiffusion/src/streamdiffusion", "StreamDiffusion/utils"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["app", "cli.py", "StreamDiffusion/src/streamdiffusion", "StreamDiffusion/utils", "tests"]
 
 [dependency-groups]
 dev = [

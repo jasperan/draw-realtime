@@ -15,6 +15,18 @@ Draw with flat shapes on the left. A diffusion model paints the picture on the r
 
 ## Install
 
+For the command line, install the PyPI package with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv tool install --python 3.12 draw-realtime
+draw-realtime --help
+draw-realtime clip input.mp4 -p "a dog in a meadow" --medium oil
+```
+
+Clip rendering needs Linux, an NVIDIA GPU, `ffmpeg` and model weights, downloaded on first use. The package includes the Python engine and its vendored [StreamDiffusion](https://github.com/cumulo-autumn/StreamDiffusion) code, but not the browser UI, model weights or optional MonarchRT checkout.
+
+### Browser app
+
 You need Linux, an NVIDIA GPU, `ffmpeg`, [uv](https://docs.astral.sh/uv/) and Node.js 20.19 or newer. SD-Turbo uses about 3 GB of GPU memory.
 
 ```bash

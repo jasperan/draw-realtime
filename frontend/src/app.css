@@ -222,6 +222,56 @@ button:disabled {
   color: var(--ink-3);
 }
 
+progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--panel-top);
+  overflow: hidden;
+}
+
+progress::-webkit-progress-bar {
+  background: none;
+}
+
+progress::-webkit-progress-value {
+  background: var(--ink);
+}
+
+progress::-moz-progress-bar {
+  background: var(--ink);
+}
+
+/* No number yet: a short piece of the bar travels along it. */
+progress:indeterminate {
+  background: linear-gradient(var(--ink), var(--ink)) 0 / 25% 100% no-repeat var(--panel-top);
+  animation: travel 1.6s linear infinite alternate;
+}
+
+progress:indeterminate::-moz-progress-bar {
+  background: none;
+}
+
+@keyframes travel {
+  to {
+    background-position-x: 100%;
+  }
+}
+
+/* For waits that are usually over before anyone could read about them. */
+.patience {
+  animation: appear 1ms 400ms backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
 select.field {
   min-height: 36px;
   padding-block: 0;

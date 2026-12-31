@@ -73,7 +73,7 @@
       {#each library as item (item.name)}<option value={item.name}>{item.name}</option>{/each}
     </select>
   {/if}
-  {#if error}<p class="trouble">{error}</p>{/if}
+  {#if error}<p class="trouble" role="alert">{error}</p>{/if}
 </div>
 
 <style>

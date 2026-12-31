@@ -70,6 +70,11 @@
   });
   onDestroy(() => runner.close());
 
+  const missing = $derived.by(() => {
+    if (!clip) return subject.trim() ? 'Choose a clip first' : 'Choose a clip and say what is in it';
+    return subject.trim() ? '' : 'Say what is in the clip';
+  });
+
   function render() {
     if (!clip) return;
     const fields: Record<string, string | number> = { [clip.field]: clip.name, model, prompt: subject, medium };
@@ -84,7 +89,7 @@
       <Compare before={clip.url} after={result} {preview} />
       {#if runner.running && job}
         <div class="progress">
-          <progress max="100" value={job.status === 'pending' ? undefined : job.progress}>{job.progress}%</progress>
+          <progress max="100" aria-label="Render progress" value={job.status === 'pending' ? undefined : job.progress}>{job.progress}%</progress>
           <p>
             {#if job.current_frame}
               Frame {job.current_frame} of {job.total_frames}, {job.processing_fps} fps, {clock(job.eta_seconds)} left
@@ -142,13 +147,14 @@
       </button>
     {/if}
     <div class="go">
-      {#if runner.error}<p class="trouble">{runner.error}</p>{/if}
+      {#if runner.error}<p class="trouble" role="alert">{runner.error}</p>{/if}
       {#if runner.running}
         <button class="button" type="button" disabled={runner.stopping} onclick={() => runner.stop()}>
           {runner.stopping ? 'Stopping' : 'Stop'}
         </button>
       {:else}
-        <button class="button primary" type="submit" disabled={!clip || !subject.trim()}>Render clip</button>
+        {#if missing}<p class="note">{missing}</p>{/if}
+        <button class="button primary" type="submit" disabled={missing !== ''}>Render clip</button>
       {/if}
     </div>
   </form>
@@ -174,6 +180,7 @@
 
   .stage {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 16px;
     padding: 24px;
@@ -210,16 +217,12 @@
     border-left: 1px solid var(--line);
   }
 
-  .controls .note {
+  .controls div:not(.go) > .note {
     margin-top: 6px;
   }
 
   progress {
-    display: block;
-    width: 100%;
-    height: 4px;
     margin-bottom: 8px;
-    accent-color: var(--ink);
   }
 
   @media (max-width: 900px) {

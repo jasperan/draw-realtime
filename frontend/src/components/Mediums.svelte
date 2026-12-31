@@ -27,6 +27,10 @@
 </fieldset>
 
 <style>
+  legend {
+    padding: 0;
+  }
+
   .grid {
     display: grid;
     grid-template-columns: repeat(4, 76px);
@@ -106,5 +110,16 @@
 
   button[aria-pressed='true'] .name {
     font-weight: 560;
+  }
+
+  @media (max-width: 371px) {
+    .grid:not(.compact) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .proof {
+      height: auto;
+      aspect-ratio: 1;
+    }
   }
 </style>

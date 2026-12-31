@@ -116,13 +116,15 @@
       <span class="tag render">Render</span>
     {/if}
   </div>
-  {#if before}<div class="transport">
+  {#if before || compared}<div class="transport">
+    {#if before}
     <button class="icon" type="button" aria-label={paused ? 'Play' : 'Pause'} onclick={toggle} disabled={!duration || Boolean(preview)}>
       {#if paused}<Play size={18} />{:else}<Pause size={18} />{/if}
     </button>
     <input type="range" min="0" max={duration || 1} step="0.01" value={time} aria-label="Position" disabled={!duration || Boolean(preview)}
       oninput={(event) => seek(event.currentTarget.valueAsNumber)} />
     <span class="time">{clock(time, duration < 10)} / {clock(duration, duration < 10)}</span>
+    {/if}
     {#if compared}
       <label class="split">Wipe<input type="range" min="0" max="100" bind:value={split} /></label>
     {/if}
@@ -207,6 +209,7 @@
 
   .split {
     display: flex;
+    margin-left: auto;
     align-items: center;
     gap: 8px;
     color: var(--ink-2);
@@ -214,5 +217,22 @@
 
   .split input {
     width: 88px;
+  }
+
+  @media (max-width: 560px) {
+    .transport {
+      flex-wrap: wrap;
+      gap: 4px 12px;
+    }
+
+    .split {
+      flex: 1 0 100%;
+      gap: 12px;
+    }
+
+    .split input {
+      flex: 1;
+      height: 24px;
+    }
   }
 </style>

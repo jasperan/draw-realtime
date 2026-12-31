@@ -79,7 +79,7 @@
     {/if}
   </form>
   {#if missing}<p class="trouble">FLUX.2 klein cannot run here. {missing}</p>{/if}
-  {#if runner.error}<p class="trouble">{runner.error}</p>{/if}
+  {#if runner.error}<p class="trouble" role="alert">{runner.error}</p>{/if}
 
   {#if !job}
     <figure>
@@ -90,7 +90,7 @@
 
   {#if job && runner.running}
     <div class="progress">
-      <progress max="100" value={job.overall_progress}></progress>
+      <progress max="100" aria-label="Render progress" value={job.overall_progress}></progress>
       <p>{doing}</p>
     </div>
   {/if}
@@ -144,11 +144,7 @@
   }
 
   progress {
-    display: block;
-    width: 100%;
-    height: 4px;
     margin-bottom: 8px;
-    accent-color: var(--ink);
   }
 
   video,
@@ -168,6 +164,7 @@
   figcaption {
     margin-top: 8px;
     font-weight: 500;
+    text-wrap: balance;
   }
 
   @media (max-width: 760px) {

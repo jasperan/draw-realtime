@@ -2,7 +2,7 @@
 
 Draw with flat shapes on the left. A diffusion model paints the picture on the right while you work. It runs on your own NVIDIA GPU, under Linux.
 
-![The live canvas: a castle and a dragon are drawn from flat shapes while an oil painting of them appears next to it, then the same drawing in other media](docs/media/live.webp)
+![The live canvas: a castle and a dragon are drawn from flat shapes while an oil painting of them appears next to it, then the same drawing in other media](docs/media/live.gif)
 
 <sub>The app replaying a drawing, recorded in real time with SD-Turbo on an NVIDIA A10. The numbers above the render are the page's own. [The same as a video file](docs/media/live.mp4).</sub>
 
@@ -27,7 +27,7 @@ Open <http://localhost:7860>. The first start installs the packages, builds the 
 
 ## Film
 
-[![A Saturn V launch next to its live oil painting](docs/media/film.webp)](docs/media/film.mp4)
+[![A Saturn V launch next to its live oil painting](docs/media/film.gif)](docs/media/film.mp4)
 
 <sub>Fifty-eight seconds, with music. Every painting in it came out of this app's engine. Launch footage: NASA.</sub>
 
